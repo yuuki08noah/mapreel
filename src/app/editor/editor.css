@@ -152,108 +152,12 @@
   font-size: var(--text-sm);
 }
 
-/* ---- route panel: search -------------------------------------------------------------------------------------- */
+/* ---- route panel (the search field's styles are in placeSearch.css) -------------------------------------------- */
 
 .route-panel {
   display: flex;
   flex-direction: column;
   min-height: 100%;
-}
-
-.place-search {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  padding: var(--space-md) var(--space-lg);
-  background: var(--color-surface);
-}
-
-.place-search__field {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  height: 40px;
-  padding: 0 var(--space-md);
-  border: var(--rule);
-  border-radius: var(--radius-md);
-  background: var(--color-bg);
-  color: var(--color-fg-faint);
-  transition: border-color var(--dur-fast) var(--ease-out);
-}
-
-.place-search__field:focus-within {
-  border-color: var(--color-focus);
-}
-
-.place-search__input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--color-fg);
-  font: inherit;
-}
-
-.place-search__input::placeholder {
-  color: var(--color-fg-faint);
-}
-
-.place-search__input::-webkit-search-cancel-button {
-  display: none;
-}
-
-.place-search__results {
-  position: absolute;
-  top: calc(100% - var(--space-sm));
-  right: var(--space-lg);
-  left: var(--space-lg);
-  max-height: min(320px, 50dvh);
-  padding: var(--space-xs);
-  overflow-y: auto;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-3);
-  box-shadow: var(--shadow-pop);
-}
-
-.place-search__option {
-  display: grid;
-  gap: 1px;
-  padding: var(--space-sm) var(--space-md);
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-}
-
-.place-search__option[aria-selected='true'] {
-  background: var(--color-accent-soft);
-}
-
-.place-search__name {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-sm);
-  font-weight: 500;
-}
-
-.place-search__label {
-  overflow: hidden;
-  color: var(--color-fg-muted);
-  font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.place-search__message {
-  margin-top: var(--space-sm);
-  color: var(--color-fg-muted);
-  font-size: var(--text-sm);
-}
-
-/* Results of the previous text while the next search runs: kept so the list does not jump, but not pickable. */
-.place-search__results[data-stale] {
-  opacity: 0.5;
-  pointer-events: none;
 }
 
 /* ---- route panel: stops and legs ------------------------------------------------------------------------------ */

@@ -1,0 +1,19 @@
+.copy-link__hint {
+  margin-bottom: var(--space-md);
+  color: var(--color-fg-muted);
+  font-size: var(--text-sm);
+}
+
+.copy-link__url {
+  width: 100%;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font: inherit;
+  font-family: var(--font-mono);
+  /* 16px keeps iOS from zooming the page when the field takes focus. */
+  font-size: 1rem;
+  text-overflow: ellipsis;
+}

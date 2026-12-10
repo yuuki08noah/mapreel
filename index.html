@@ -173,5 +173,7 @@
       <div class="site-footer__closing"><p>다음 여행 말고,<br />다녀온 여행부터.</p><a class="button" href="./app/">영상 만들기 <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a></div>
       <div class="site-footer__meta"><a class="wordmark" href="./" aria-label="Mapreel 홈">Mapreel</a><p>나의 여행을 위한 작은 도구.</p></div>
     </footer>
+    <!-- The editor remembers the film last worked on; the hero button then resumes it instead of starting over. -->
+    <script>try{var f=JSON.parse(localStorage.getItem("mapreel:lastFilm")),a=document.querySelector(".hero__actions .button"),n=f&&String(f.name);if(f&&f.id&&a){a.href="./app/#/f/"+encodeURIComponent(f.id);a.firstChild.textContent="이어서 만들기 · "+(n.length>10?n.slice(0,9)+"…":n)+" "}}catch(e){}</script>
   </body>
 </html>

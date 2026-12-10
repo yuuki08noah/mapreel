@@ -1,0 +1,122 @@
+/* ---- storage warning ------------------------------------------------------------------------------------------ */
+
+.safety-banner {
+  --safety-color: var(--color-warning);
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-height: 40px;
+  padding: var(--space-xs) var(--space-md);
+  border-bottom: 1px solid color-mix(in oklch, var(--safety-color) 36%, transparent);
+  background: color-mix(in oklch, var(--safety-color) 12%, var(--color-surface));
+  font-size: var(--text-xs);
+  line-height: 1.35;
+}
+
+.safety-banner[data-tone='soft'] {
+  --safety-color: var(--color-focus);
+}
+
+.safety-banner > .ui-icon {
+  flex: none;
+  color: var(--safety-color);
+}
+
+.safety-banner__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.safety-banner__action {
+  position: relative;
+  flex: none;
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: 1px solid color-mix(in oklch, var(--safety-color) 60%, transparent);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-fg);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The visible button stays slim; the touch target reaches the banner's full height. */
+.safety-banner__action::after {
+  content: '';
+  position: absolute;
+  inset: -8px -6px;
+}
+
+@media (hover: hover) {
+  .safety-banner__action:hover {
+    background: color-mix(in oklch, var(--safety-color) 18%, transparent);
+  }
+}
+
+/* ---- editor top bar: save state and the row under the bar ------------------------------------------------------ */
+
+.topbar-area {
+  grid-area: top;
+  min-width: 0;
+}
+
+.save-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  /* Room for either idle label, so the film name beside it does not shift each time a save starts or lands. */
+  min-width: 4.9em;
+  padding: 0 var(--space-xs);
+  border: 0;
+  background: transparent;
+  color: var(--color-fg-faint);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.save-status[data-status='saved'] .ui-icon {
+  color: var(--color-success);
+}
+
+.save-status .spinner {
+  width: 12px;
+  height: 12px;
+}
+
+button.save-status {
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: 1px solid color-mix(in oklch, var(--color-danger) 50%, transparent);
+  border-radius: var(--radius-sm);
+  color: var(--color-danger);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  button.save-status:hover {
+    background: color-mix(in oklch, var(--color-danger) 14%, transparent);
+  }
+}
+
+/* A phone's bar has no room for the aspect switch next to the save state: it moves into the overflow menu. */
+@media (max-width: 479px) {
+  .topbar__aspect {
+    display: none;
+  }
+}
+
+/* The warning row adds its 40px to what sits above the stage. editor.css sizes the bottom sheet around the bar and the
+   transport alone, so the sheet hands that much back and the map keeps its full width. */
+@media (max-width: 899px) {
+  .editor:not([data-drawing]):has(.safety-banner) .sidebar[data-sheet='half'] {
+    height: calc(var(--sheet-half) - 40px);
+  }
+
+  .editor:not([data-drawing]):has(.safety-banner) .sidebar[data-sheet='full'] {
+    height: calc(var(--sheet-full) - 40px);
+  }
+}

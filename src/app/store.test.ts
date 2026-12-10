@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newFilm } from '../core/defaults';
-import type { Film, LngLat, PhotoRecord, TravelMode } from '../core/types';
+import type { Film, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
 import type { Place } from '../services/geocode';
 import { routeLeg } from '../services/routing';
 import { deletePhotos, saveFilm, savePhotos } from '../storage/db';
-import { editorSession, saveNow, useEditor, whenSaved } from './store';
+import { editorSession, recoverDrafts, routeName, saveNow, useEditor, whenSaved } from './store';
 
 const storedFilms = vi.hoisted(() => new Map<string, unknown>());
 
@@ -46,6 +46,27 @@ async function storeFilm(saved: Film): Promise<void> {
 async function answer(request: RouteRequest, geometry: LngLat[], fallback = false): Promise<void> {
   request.resolve({ geometry, fallback });
   await flushPromises();
+}
+
+/** Stands in for the browser's localStorage, which the store uses for drafts and for the film to resume.
+ *  Like the real one it refuses a value that does not fit. */
+function stubLocalStorage(maximumValueLength = Infinity): Map<string, string> {
+  const entries = new Map<string, string>();
+  vi.stubGlobal('window', {
+    localStorage: {
+      getItem: (key: string) => entries.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (value.length > maximumValueLength) throw new DOMException('quota', 'QuotaExceededError');
+        entries.set(key, value);
+      },
+      removeItem: (key: string) => void entries.delete(key),
+    },
+  });
+  return entries;
+}
+
+function stopAt(name: string, lngLat: LngLat): Stop {
+  return { id: name, name, lngLat, photoIds: [], pause: null, zoom: null };
 }
 
 beforeEach(async () => {
@@ -430,14 +451,7 @@ describe('autosave', () => {
 
   it('recovers an edit that never reached the database from its draft when the film is reopened', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const drafts = new Map<string, string>();
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => drafts.get(key) ?? null,
-        setItem: (key: string, value: string) => void drafts.set(key, value),
-        removeItem: (key: string) => void drafts.delete(key),
-      },
-    });
+    const drafts = stubLocalStorage();
     vi.mocked(saveFilm).mockRejectedValue(new Error('quota'));
     vi.advanceTimersByTime(10);
     useEditor.getState().rename('초안');
@@ -451,6 +465,231 @@ describe('autosave', () => {
     vi.mocked(saveFilm).mockImplementation(storeFilm);
     expect(await saveNow()).toBe(true);
     expect(storedFilms.get(filmId)).toMatchObject({ name: '초안' });
-    expect(drafts.size).toBe(0);
+    expect(drafts.has(`mapreel:draft:${filmId}`)).toBe(false);
+  });
+
+  it('lists a film as its draft when the page closed before the edit reached the database, and stores it', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    stubLocalStorage();
+    vi.mocked(saveFilm).mockRejectedValue(new Error('quota'));
+    vi.advanceTimersByTime(10);
+    useEditor.getState().rename('초안');
+    const filmId = film().id;
+    expect(await saveNow()).toBe(false);
+    useEditor.getState().closeFilm();
+    const stored = storedFilms.get(filmId) as Film;
+    expect(stored.name).toBe('테스트');
+    vi.mocked(saveFilm).mockImplementation(storeFilm);
+
+    const untouched = [newFilm('다른 영상')];
+    expect(recoverDrafts(untouched)).toBe(untouched);
+    const [listed] = recoverDrafts([stored]);
+
+    expect(listed.name).toBe('초안');
+    await flushPromises();
+    expect(storedFilms.get(filmId)).toMatchObject({ name: '초안' });
+  });
+
+  it('keeps a draft without the routes when the whole film does not fit, and routes again when it is reopened', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { addPlace, updateStop } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    const [from, to] = film().stops.map((stop) => stop.lngLat);
+    const longRoute: LngLat[] = Array.from({ length: 2000 }, (_, index) => [from[0] + ((to[0] - from[0]) * index) / 1999, from[1] + ((to[1] - from[1]) * index) / 1999]);
+    await answer(requests[0], longRoute);
+    await vi.advanceTimersByTimeAsync(500);
+    const filmId = film().id;
+    const drafts = stubLocalStorage(5000);
+    vi.mocked(saveFilm).mockRejectedValue(new Error('quota'));
+
+    updateStop(0, { caption: '출발' });
+    expect(await saveNow()).toBe(false);
+    useEditor.getState().closeFilm();
+    expect(drafts.has(`mapreel:draft:${filmId}`)).toBe(true);
+    await useEditor.getState().openFilm(filmId);
+
+    expect(film().stops[0].caption).toBe('출발');
+    expect(film().legs[0]).toMatchObject({ status: 'pending', geometry: [] });
+    expect(requests).toHaveLength(2);
+  });
+});
+
+describe('save state', () => {
+  const saveState = () => {
+    const { saveStatus, lastSavedAt } = useEditor.getState();
+    return { saveStatus, lastSavedAt };
+  };
+
+  it('shows saving from the edit until the write lands, then saved with the time', async () => {
+    expect(saveState()).toEqual({ saveStatus: 'saved', lastSavedAt: null });
+
+    useEditor.getState().rename('가을');
+    expect(saveState().saveStatus).toBe('saving');
+    await vi.advanceTimersByTimeAsync(499);
+    expect(saveState().saveStatus).toBe('saving');
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(saveState()).toEqual({ saveStatus: 'saved', lastSavedAt: Date.now() });
+  });
+
+  it('stays saving while a newer edit waits behind the write in flight', async () => {
+    const writes: (() => void)[] = [];
+    vi.mocked(saveFilm).mockImplementation((saved) => new Promise<void>((resolve) => writes.push(() => resolve(storeFilm(saved)))));
+    useEditor.getState().rename('첫째');
+    await vi.advanceTimersByTimeAsync(500);
+    useEditor.getState().rename('둘째');
+
+    writes[0]();
+    await flushPromises();
+    expect(saveState().saveStatus).toBe('saving');
+
+    await vi.advanceTimersByTimeAsync(500);
+    writes[1]();
+    await flushPromises();
+    expect(saveState().saveStatus).toBe('saved');
+    expect(storedFilms.get(film().id)).toMatchObject({ name: '둘째' });
+  });
+
+  it('turns to error when the write fails and back to saved once a retry gets through', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.mocked(saveFilm).mockRejectedValueOnce(new Error('quota'));
+    useEditor.getState().rename('실패');
+
+    expect(await saveNow()).toBe(false);
+    expect(saveState()).toEqual({ saveStatus: 'error', lastSavedAt: null });
+
+    const retry = saveNow();
+    expect(saveState().saveStatus).toBe('saving');
+    expect(await retry).toBe(true);
+    expect(saveState().saveStatus).toBe('saved');
+    expect(storedFilms.get(film().id)).toMatchObject({ name: '실패' });
+  });
+
+  it('says nothing about a write that lands after another film was opened', async () => {
+    const writes: (() => void)[] = [];
+    vi.mocked(saveFilm).mockImplementation((saved) => new Promise<void>((resolve) => writes.push(() => resolve(storeFilm(saved)))));
+    const other = newFilm('다른 영상');
+    storedFilms.set(other.id, other);
+    useEditor.getState().rename('닫기 전');
+
+    const opening = useEditor.getState().openFilm(other.id);
+    writes[0]();
+    await opening;
+
+    expect(film().id).toBe(other.id);
+    expect(saveState()).toEqual({ saveStatus: 'saved', lastSavedAt: null });
+  });
+});
+
+describe('automatic name', () => {
+  async function openUnnamedFilm(): Promise<void> {
+    const created = newFilm();
+    storedFilms.set(created.id, created);
+    await useEditor.getState().openFilm(created.id);
+  }
+
+  it('follows the route as stops come, go and are renamed', async () => {
+    await openUnnamedFilm();
+    const { addPlace, removeStop, updateStop } = useEditor.getState();
+    expect(film().name).toBe('새 여행');
+
+    addPlace(seoul());
+    expect(film().name).toBe('서울');
+    addPlace(tokyo());
+    expect(film().name).toBe('서울 → 도쿄');
+    addPlace(paris());
+    addPlace(place('런던', -0.12, 51.5));
+    addPlace(place('뉴욕', -74, 40.7));
+    expect(film().name).toBe('서울 → 뉴욕 외 3곳');
+
+    removeStop(4);
+    expect(film().name).toBe('서울 → 런던 외 2곳');
+    updateStop(0, { name: '인천' });
+    expect(film().name).toBe('인천 → 런던 외 2곳');
+  });
+
+  it('names a round trip after where it went, not where it started', () => {
+    const names = (...stops: string[]) => routeName(stops.map((name) => ({ name })));
+    expect(names('서울', '부산', '서울')).toBe('서울 → 부산');
+    expect(names('서울', '부산', '제주', '서울')).toBe('서울 → 제주 외 1곳');
+    expect(names('서울', '서울')).toBe('서울 → 서울');
+  });
+
+  it('stops following the route once the user renames the film, until that rename is undone', async () => {
+    await openUnnamedFilm();
+    const { addPlace, rename, undo } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    vi.advanceTimersByTime(1000);
+
+    rename('겨울 여행');
+    vi.advanceTimersByTime(1000);
+    addPlace(paris());
+    expect(film()).toMatchObject({ name: '겨울 여행', autoName: false });
+
+    undo();
+    undo();
+    expect(film()).toMatchObject({ name: '서울 → 도쿄', autoName: true });
+    addPlace(paris());
+    expect(film().name).toBe('서울 → 파리 외 1곳');
+  });
+
+  it('renames a film that kept the old default name when it is opened, and leaves a film the user named alone', async () => {
+    const stops = [stopAt('서울', [126.98, 37.57]), stopAt('부산', [129.07, 35.18])];
+    const untouched: Film = { ...newFilm('새 영상'), stops };
+    delete untouched.autoName;
+    const named: Film = { ...newFilm('제주 여행'), stops };
+    delete named.autoName;
+    storedFilms.set(untouched.id, untouched);
+    storedFilms.set(named.id, named);
+
+    await useEditor.getState().openFilm(untouched.id);
+    expect(film()).toMatchObject({ name: '서울 → 부산', autoName: true });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(storedFilms.get(untouched.id)).toMatchObject({ name: '서울 → 부산', autoName: true });
+
+    await useEditor.getState().openFilm(named.id);
+    expect(film().name).toBe('제주 여행');
+    useEditor.getState().addPlace(tokyo());
+    expect(film().name).toBe('제주 여행');
+  });
+
+  it('keeps the film to resume, under its current name, where the landing page reads it', async () => {
+    const storage = stubLocalStorage();
+    await openUnnamedFilm();
+    const lastFilm = () => JSON.parse(storage.get('mapreel:lastFilm') as string) as unknown;
+    expect(lastFilm()).toEqual({ id: film().id, name: '새 여행' });
+
+    useEditor.getState().addPlace(seoul());
+    useEditor.getState().addPlace(tokyo());
+    useEditor.getState().closeFilm();
+    await whenSaved();
+
+    expect(lastFilm()).toMatchObject({ name: '서울 → 도쿄' });
+  });
+});
+
+describe('leaving mid-routing', () => {
+  it('stores a leg that still waits for its route and requests the route again when the film is reopened', async () => {
+    const { addPlace } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    const filmId = film().id;
+
+    useEditor.getState().closeFilm();
+    await whenSaved();
+
+    expect(requests[0].signal.aborted).toBe(true);
+    expect(storedFilms.get(filmId)).toMatchObject({ stops: [{ name: '서울' }, { name: '도쿄' }], legs: [{ status: 'pending', geometry: [] }] });
+
+    await useEditor.getState().openFilm(filmId);
+    expect(requests).toHaveLength(2);
+    const routed: LngLat[] = [[126.98, 37.57], [133, 40], [139.76, 35.68]];
+    await answer(requests[1], routed);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(film().legs[0]).toMatchObject({ status: 'ok', geometry: routed });
+    expect(storedFilms.get(filmId)).toMatchObject({ legs: [{ status: 'ok', geometry: routed }] });
   });
 });

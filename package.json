@@ -6,7 +6,8 @@
     "build": "tsc --noEmit -p . && vite build",
     "preview": "vite preview",
     "check": "tsc --noEmit -p .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "gazetteer": "node scripts/build-gazetteer.mjs"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.3.1",

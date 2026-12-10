@@ -6,8 +6,12 @@ import { readStorageUsage, requestPersistentStorage, type StorageUsage } from '.
 import { formatBytes, sanitizeFileName } from '../panels/format';
 import { preloadEditor } from '../preload';
 import { navigate, routeHref } from '../router';
+import { forgetLastFilm, readLastFilm, rememberLastFilm } from '../safety/lastFilm';
+import { SafetyBanner } from '../safety/SafetyBanner';
+import { LINK_OMITS_MEDIA, prepareFilmLink } from '../share/shareFilm';
+import { useFilmLinkShare } from '../share/useFilmLinkShare';
 import { Snackbar } from '../Snackbar';
-import { useEditor, whenSaved } from '../store';
+import { forgetFilm, recoverDrafts, useEditor, whenSaved, withAutoName } from '../store';
 import { Button, Icon, IconButton } from '../ui';
 import { applyUpdate, useUpdateReady } from './appUpdate';
 import { relativeTime } from './relativeTime';
@@ -17,6 +21,7 @@ import './library.css';
 const UNDO_WINDOW_MS = 6000;
 /** Long enough for the browser to start saving the file before its object URL goes away. */
 const DOWNLOAD_URL_LIFETIME_MS = 60_000;
+const LINK_PREPARATION_DELAY_MS = 300;
 // Phones grey out every file when asked for an extension they do not know, so only desktop pickers get the filter.
 const BACKUP_FILE_FILTER = navigator.maxTouchPoints > 0 ? undefined : '.mapreel';
 
@@ -46,15 +51,53 @@ function saveBlobAs(blob: Blob, fileName: string): void {
 
 const dateFormat = new Intl.DateTimeFormat('ko', { dateStyle: 'medium', timeStyle: 'short' });
 
+/** Keeps the remembered film pointing at one that exists, since the landing page offers it without being able to check.
+ *  With none remembered (or the remembered one gone) the most recently edited film takes its place. */
+function reconcileLastFilm(films: Film[]): void {
+  const last = readLastFilm();
+  let resumable = last ? films.find((film) => film.id === last.id) : undefined;
+  if (last && !resumable) forgetLastFilm(last.id);
+  if (!resumable) {
+    for (const film of films) if (!film.archived && (!resumable || film.updatedAt > resumable.updatedAt)) resumable = film;
+  }
+  if (resumable) rememberLastFilm(resumable);
+}
+
+/** The film to pick up again, set apart above the list so returning users see at once that their work is still here. */
+const ResumeCard = memo(function ResumeCard({ film }: { film: Film }) {
+  return (
+    <section className="resume" aria-labelledby="resume-heading">
+      <a className="resume__open" href={routeHref({ name: 'editor', filmId: film.id })} onPointerEnter={preloadEditor} onFocus={preloadEditor}>
+        <RouteSketch film={film} />
+        <span className="resume__body">
+          <span className="resume__eyebrow" id="resume-heading">
+            이어서 만들기
+          </span>
+          <span className="resume__name">{film.name}</span>
+          <span className="resume__meta">
+            {film.stops.length > 0 ? `장소 ${film.stops.length}곳` : '장소 없음'} ·{' '}
+            <time dateTime={new Date(film.updatedAt).toISOString()} title={dateFormat.format(film.updatedAt)}>
+              {relativeTime(film.updatedAt)}
+            </time>{' '}
+            저장
+          </span>
+        </span>
+        <Icon name="chevron" size={20} className="resume__go" />
+      </a>
+    </section>
+  );
+});
+
 interface FilmCardProps {
   film: Film;
   exporting: boolean;
   onPatch: (film: Film, patch: Partial<Pick<Film, 'pinned' | 'archived'>>) => void;
+  onShare: (film: Film) => void;
   onExport: (film: Film) => void;
   onDelete: (film: Film) => void;
 }
 
-const FilmCard = memo(function FilmCard({ film, exporting, onPatch, onExport, onDelete }: FilmCardProps) {
+const FilmCard = memo(function FilmCard({ film, exporting, onPatch, onShare, onExport, onDelete }: FilmCardProps) {
   const stopCount = film.stops.length;
   return (
     <li className="film-card" data-pinned={film.pinned || undefined}>
@@ -80,6 +123,7 @@ const FilmCard = memo(function FilmCard({ film, exporting, onPatch, onExport, on
             onClick={() => onPatch(film, { pinned: !film.pinned })}
           />
         )}
+        <IconButton label={`링크 복사 (${LINK_OMITS_MEDIA})`} icon="link" disabled={stopCount === 0} onClick={() => onShare(film)} />
         <IconButton label="파일로 내보내기" icon="download" disabled={exporting} onClick={() => onExport(film)} />
         <IconButton label={film.archived ? '보관함에서 꺼내기' : '보관'} icon="archive" onClick={() => onPatch(film, { archived: !film.archived })} />
         <IconButton label="삭제" icon="trash" onClick={() => onDelete(film)} />
@@ -129,7 +173,10 @@ export function Library() {
       .then(listFilms)
       .then(
         (list) => {
-          setFilms(list);
+          // The library is where a film that only reached its draft, or still carries the old default name, shows as it should.
+          const current = recoverDrafts(list).map(withAutoName);
+          reconcileLastFilm(current);
+          setFilms(current);
           refreshStorage();
         },
         (error: unknown) => {
@@ -186,11 +233,17 @@ export function Library() {
         undo: () => setFilms((list) => (list ? [...list, film] : list)),
         finalize: () => {
           // deleteFilm removes the film first and its media after, so a failure here never leaves a film without its photos.
-          deleteFilm(film.id).then(refreshStorage, (error: unknown) => {
-            console.error('Could not delete film', error);
-            setFilms((list) => (list && !list.some((candidate) => candidate.id === film.id) ? [...list, film] : list));
-            showNotice({ message: `'${film.name}' 영상을 삭제하지 못했어요`, tone: 'danger' });
-          });
+          deleteFilm(film.id).then(
+            () => {
+              forgetFilm(film.id);
+              refreshStorage();
+            },
+            (error: unknown) => {
+              console.error('Could not delete film', error);
+              setFilms((list) => (list && !list.some((candidate) => candidate.id === film.id) ? [...list, film] : list));
+              showNotice({ message: `'${film.name}' 영상을 삭제하지 못했어요`, tone: 'danger' });
+            },
+          );
         },
       });
     },
@@ -263,8 +316,26 @@ export function Library() {
       );
   }, [showNotice]);
 
+  const notifyLink = useCallback((message: string) => showNotice({ message }), [showNotice]);
+  const linkBackup = useFilmLinkShare(notifyLink);
+
+  useEffect(() => {
+    if (!films) return;
+    // Packed once the list has settled, so the compact link is at hand the moment a link button is tapped.
+    const timer = window.setTimeout(() => {
+      for (const film of films) if (film.stops.length > 0) prepareFilmLink(film);
+    }, LINK_PREPARATION_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [films]);
+
   const active = useMemo(() => films?.filter((film) => !film.archived).sort(byRecency) ?? [], [films]);
   const archived = useMemo(() => films?.filter((film) => film.archived).sort(byRecency) ?? [], [films]);
+  const resumeFilm = useMemo(() => {
+    const lastFilmId = readLastFilm()?.id;
+    let resumable = active.find((film) => film.id === lastFilmId);
+    if (!resumable) for (const film of active) if (!resumable || film.updatedAt > resumable.updatedAt) resumable = film;
+    return resumable ?? null;
+  }, [active]);
 
   const importButton = (
     <Button icon="upload" loading={importing} onClick={() => backupInputRef.current?.click()}>
@@ -272,7 +343,15 @@ export function Library() {
     </Button>
   );
   const renderCard = (film: Film) => (
-    <FilmCard key={film.id} film={film} exporting={exportingId === film.id} onPatch={patchFilm} onExport={exportFilm} onDelete={removeFilm} />
+    <FilmCard
+      key={film.id}
+      film={film}
+      exporting={exportingId === film.id}
+      onPatch={patchFilm}
+      onShare={linkBackup.share}
+      onExport={exportFilm}
+      onDelete={removeFilm}
+    />
   );
 
   return (
@@ -289,6 +368,7 @@ export function Library() {
         </div>
       </header>
       <input ref={backupInputRef} hidden type="file" accept={BACKUP_FILE_FILTER} onChange={importFilmFile} />
+      <SafetyBanner place="library" film={() => resumeFilm} />
 
       <main className="library__main">
         {loadFailed ? (
@@ -307,9 +387,13 @@ export function Library() {
               </Button>
               {importButton}
             </div>
+            <p className="library__lost">
+              만들던 영상이 안 보이나요? 다른 앱 안에서 열었거나 브라우저 데이터가 지워지면 목록이 비어요. 백업해 둔 링크를 열거나 파일을 불러오세요.
+            </p>
           </div>
         ) : (
           <>
+            {resumeFilm ? <ResumeCard film={resumeFilm} /> : null}
             <h1 className="library__title">
               내 영상 <span className="library__count">{active.length}</span>
             </h1>
@@ -330,7 +414,7 @@ export function Library() {
 
       {films !== null ? (
         <footer className="library__footer">
-          <p>영상과 사진은 이 브라우저에만 저장돼요. 파일로 내보내 두면 다른 기기에서도 불러올 수 있어요.</p>
+          <p>영상과 사진은 이 브라우저에만 저장돼요. 브라우저 데이터를 지우거나 오래 열지 않으면 사라질 수 있으니 링크나 파일로 백업해 두세요.</p>
           {storage ? (
             <p className="library__storage">
               저장 공간 {formatBytes(storage.usedBytes)} 사용 · {formatBytes(storage.freeBytes)} 남음
@@ -339,6 +423,7 @@ export function Library() {
         </footer>
       ) : null}
 
+      {linkBackup.fallback}
       {notice ? (
         <Snackbar
           message={notice.message}

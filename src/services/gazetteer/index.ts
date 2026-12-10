@@ -1,16 +1,37 @@
-// OWNER: search-data agent. Bundled offline place index (cities with Korean names, airports, countries).
+// Bundled offline place index (cities with Korean names, airports, countries): answers while typing, without the network.
 import type { Place } from '../geocode';
+import type { GazetteerIndex } from './searchIndex';
 
-/** Starts loading the index chunk; safe to call repeatedly (e.g. on search focus). */
+let gazetteerIndex: GazetteerIndex | null = null;
+let loading: Promise<void> | null = null;
+
+/** Starts loading the index chunk; safe to call repeatedly (e.g. on search focus). Rejects when the chunk cannot be fetched; the next call tries again. */
 export function preloadGazetteer(): Promise<void> {
-  throw new Error('not implemented');
+  loading ??= import('./placeIndex').then(
+    (chunk) => {
+      gazetteerIndex = chunk.gazetteerIndex;
+    },
+    (error: unknown) => {
+      loading = null;
+      throw error;
+    },
+  );
+  return loading;
 }
 
 export function isGazetteerReady(): boolean {
-  return false;
+  return gazetteerIndex !== null;
 }
 
-/** Synchronous prefix/fuzzy search over the loaded index; [] until loaded. Handles partial Hangul syllables typed through an IME ("도ㅋ" matches 도쿄). */
-export function searchLocalPlaces(_query: string, _limit = 8): Place[] {
-  return [];
+/** Synchronous search over the loaded index; [] until loaded. Best first: exact name, name prefix, word prefix, substring, each by prominence;
+ *  a query one typing slip away from a name is matched when nothing else is. Case, diacritics and spaces are ignored ("sao paulo" finds São Paulo),
+ *  IATA codes work ("icn"), and Hangul is matched key by key, so a syllable still being composed ("도ㅋ") finds 도쿄 and "ㄷㅋ" does too.
+ *  Results are shared between calls: treat them as immutable. */
+export function searchLocalPlaces(query: string, limit = 8): Place[] {
+  return gazetteerIndex ? gazetteerIndex.search(query, limit) : [];
+}
+
+/** Search keys of every name (Korean, English, aliases) of a place returned by `searchLocalPlaces`; null for any other place. */
+export function localPlaceNameKeys(place: Place): string[] | null {
+  return gazetteerIndex ? gazetteerIndex.nameKeys(place) : null;
 }

@@ -3,6 +3,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { Library } from './library/Library';
 import { loadEditor } from './preload';
 import { routeHref, useRoute } from './router';
+import { ImportLink } from './share/ImportLink';
 
 const Editor = lazy(loadEditor);
 
@@ -17,6 +18,7 @@ const editorFailure = (
 export function App() {
   const route = useRoute();
   if (route.name === 'library') return <Library />;
+  if (route.name === 'import') return <ImportLink key={route.payload} payload={route.payload} />;
   return (
     <ErrorBoundary key={route.filmId} fallback={editorFailure}>
       <Suspense fallback={<div className="app-loading" role="status" aria-label="편집기를 여는 중" />}>

@@ -57,9 +57,24 @@ export function normalizeFilm(film: Film): Film {
 
 export const uid = (): string => crypto.randomUUID();
 
-export function newFilm(name = 'Untitled trip'): Film {
+/** Name of a film that has no stops to be named after yet. */
+export const UNTITLED_FILM_NAME = '새 여행';
+
+/** Without a name the film is named after its route until the user renames it. */
+export function newFilm(name?: string): Film {
   const now = Date.now();
-  return { id: uid(), name, createdAt: now, updatedAt: now, stops: [], legs: [], settings: { ...DEFAULT_SETTINGS }, pinned: false, archived: false };
+  return {
+    id: uid(),
+    name: name ?? UNTITLED_FILM_NAME,
+    autoName: name === undefined,
+    createdAt: now,
+    updatedAt: now,
+    stops: [],
+    legs: [],
+    settings: { ...DEFAULT_SETTINGS },
+    pinned: false,
+    archived: false,
+  };
 }
 
 /** Every film is framed in a fixed CSS-pixel viewport (short side 540) so preview and export frame identically;

@@ -1,17 +1,19 @@
 // OWNER: editor-core agent (implements). Other UI code only imports `useEditor` and the types below.
 import { create } from 'zustand';
-import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, normalizeFilm, uid } from '../core/defaults';
+import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, normalizeFilm, uid, UNTITLED_FILM_NAME } from '../core/defaults';
 import type { Film, FilmSettings, Leg, LegStatus, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
 import type { Place } from '../services/geocode';
 import type { ImportedStop } from '../services/importers';
 import { routeLeg } from '../services/routing';
 import { deletePhotos, getFilm, getPhoto, saveFilm, savePhotos } from '../storage/db';
 import { distanceKm } from './geo';
+import { forgetLastFilm, rememberLastFilm } from './safety/lastFilm';
 
 export type Tab = 'route' | 'style' | 'timing' | 'titles' | 'export';
 export type Selection = { kind: 'stop'; index: number } | { kind: 'leg'; index: number } | null;
 export type LegPatch = Partial<Pick<Leg, 'mode' | 'vehicle' | 'duration' | 'zoom' | 'camera'>>;
 export type StopPatch = Partial<Pick<Stop, 'name' | 'lngLat' | 'pause' | 'zoom' | 'caption' | 'photoIds'>>;
+export type SaveStatus = 'saved' | 'saving' | 'error';
 
 export interface EditorState {
   film: Film | null;
@@ -32,10 +34,16 @@ export interface EditorState {
   legNotices: Record<string, string>;
   /** Id of the leg whose route is being drawn by hand on the stage, or null. Session-only. */
   drawingLegId: string | null;
+  /** Whether the open film's latest edit has reached browser storage. `error`: the write failed and is retried. */
+  saveStatus: SaveStatus;
+  /** When the open film was last written in this session, or null before its first write. */
+  lastSavedAt: number | null;
 
   openFilm(id: string): Promise<void>;
+  /** Without a name the film is named after its route ("서울 → 부산") until `rename`. */
   createFilm(name?: string): Promise<string>;
   closeFilm(): void;
+  /** Ends automatic naming. */
   rename(name: string): void;
 
   /** Inserts a stop (end by default) and (re)routes the affected legs. */
@@ -106,6 +114,8 @@ const CLOSED_SESSION = {
   error: null,
   legNotices: NO_NOTICES,
   drawingLegId: null,
+  saveStatus: 'saved',
+  lastSavedAt: null,
 } satisfies Partial<EditorState>;
 
 const history = { past: [] as Film[], future: [] as Film[], lastKind: null as string | null, lastAt: 0 };
@@ -131,6 +141,7 @@ function commit(patch: Partial<Film>, kind: string | null, extra?: Partial<Edito
   history.lastAt = now;
 
   const film: Film = { ...previous, ...patch, updatedAt: now };
+  if (patch.stops && film.autoName) film.name = routeName(film.stops);
   const next: Partial<EditorState> = extra ?? {};
   next.film = film;
   next.canUndo = true;
@@ -189,10 +200,29 @@ function draftStorage(): Storage | null {
   }
 }
 
+/** The film with its routed paths left out, to be requested again on open. Stops, settings and hand drawings stay. */
+function withoutRoutes(film: Film): Film {
+  const legs = film.legs.map((leg) => {
+    if (leg.drawn || leg.geometry.length === 0) return leg;
+    const pending: Leg = { ...leg, geometry: [], status: 'pending' };
+    delete pending.fallback;
+    return pending;
+  });
+  return { ...film, legs };
+}
+
 /** Synchronous copy for the moments IndexedDB cannot be trusted to finish: page unload and a failed write. */
 function keepDraft(film: Film): void {
+  const storage = draftStorage();
+  if (!storage) return;
   try {
-    draftStorage()?.setItem(DRAFT_KEY_PREFIX + film.id, JSON.stringify(film));
+    storage.setItem(DRAFT_KEY_PREFIX + film.id, JSON.stringify(film));
+    return;
+  } catch {
+    // Most likely the storage quota: routes are the bulk of a film and the only part that can be fetched again.
+  }
+  try {
+    storage.setItem(DRAFT_KEY_PREFIX + film.id, JSON.stringify(withoutRoutes(film)));
   } catch (error) {
     console.warn('Could not keep a draft of the film', error);
   }
@@ -222,9 +252,20 @@ function takeNewerDraft(stored: Film): Film | null {
 }
 
 function scheduleSave(): void {
-  unsavedFilm = useEditor.getState().film;
+  const state = useEditor.getState();
+  unsavedFilm = state.film;
+  if (state.film && state.saveStatus !== 'saving') useEditor.setState({ saveStatus: 'saving' });
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, AUTOSAVE_DELAY_MS);
+}
+
+/** Shows how a write is going, unless the film it belongs to is no longer the open one. */
+function reportSave(filmId: string, saveStatus: SaveStatus): void {
+  const state = useEditor.getState();
+  if (state.film?.id !== filmId) return;
+  if (saveStatus === 'saved') useEditor.setState({ saveStatus, lastSavedAt: Date.now() });
+  else if (saveStatus === 'error') useEditor.setState({ saveStatus, error: SAVE_FAILED_NOTICE });
+  else if (state.saveStatus !== saveStatus) useEditor.setState({ saveStatus });
 }
 
 function flushSave(): void {
@@ -232,20 +273,24 @@ function flushSave(): void {
   const film = unsavedFilm;
   if (!film || film === writingFilm) return;
   writingFilm = film;
+  reportSave(film.id, 'saving');
   // Started synchronously (not chained) so a flush during page unload still opens its transaction.
   const write = saveFilm(film).then(
     () => {
       if (writingFilm === film) writingFilm = null;
       // A newer edit made while this one was being written stays unsaved until its own write lands.
       if (unsavedFilm === film) unsavedFilm = null;
-      if (!unsavedFilm || unsavedFilm.id !== film.id) discardDraft(film.id);
+      if (film.id === lastOpenedFilmId) rememberLastFilm(film);
+      if (unsavedFilm?.id === film.id) return;
+      discardDraft(film.id);
+      reportSave(film.id, 'saved');
     },
     (error: unknown) => {
       console.error('Autosave failed', error);
       if (writingFilm === film) writingFilm = null;
       // Another film may have been opened and edited since; the failed version must stay recoverable either way.
       keepDraft(unsavedFilm?.id === film.id ? unsavedFilm : film);
-      if (useEditor.getState().film?.id === film.id) useEditor.setState({ error: SAVE_FAILED_NOTICE });
+      reportSave(film.id, 'error');
       if (unsavedFilm) {
         clearTimeout(saveTimer);
         saveTimer = setTimeout(flushSave, SAVE_RETRY_DELAY_MS);
@@ -266,6 +311,30 @@ export function whenSaved(): Promise<void> {
 export function saveNow(): Promise<boolean> {
   flushSave();
   return pendingSave.then(() => unsavedFilm === null);
+}
+
+/** Films as they were last edited: a draft that outlived a closed page replaces the stored version and is written back.
+ *  Returns `films` itself when there was nothing to recover. */
+export function recoverDrafts(films: Film[]): Film[] {
+  let recovered: Film[] | null = null;
+  for (let index = 0; index < films.length; index++) {
+    const draft = takeNewerDraft(films[index]);
+    if (!draft) continue;
+    (recovered ??= films.slice())[index] = draft;
+    saveFilm(draft).then(
+      () => {
+        if (unsavedFilm?.id !== draft.id) discardDraft(draft.id);
+      },
+      (error: unknown) => console.warn('Could not store a recovered draft', error),
+    );
+  }
+  return recovered ?? films;
+}
+
+/** Drops what is kept outside the database for a film that was deleted. */
+export function forgetFilm(filmId: string): void {
+  discardDraft(filmId);
+  forgetLastFilm(filmId);
 }
 
 /** Changes whenever a film is opened or closed. Async work that will edit the film captures it first and gives up if it moved on. */
@@ -469,6 +538,8 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
 }
 
 let sessionToken = 0;
+/** The film the landing page and the library offer to resume; its stored name follows later saves even after it is closed. */
+let lastOpenedFilmId: string | null = null;
 
 function endSession(): void {
   sessionToken++;
@@ -479,7 +550,29 @@ function endSession(): void {
   resetHistory();
 }
 
-/** Brings a stored film up to the current model: missing settings, leg/stop consistency, failed routes retried. */
+/** Films made before automatic naming kept this name unless the user renamed them. */
+const LEGACY_DEFAULT_NAME = '새 영상';
+
+/** "서울 → 부산", "서울 → 도쿄 외 3곳". A trip that ends where it began is named after its last stop before the return. */
+export function routeName(stops: readonly Pick<Stop, 'name'>[]): string {
+  let count = stops.length;
+  if (count === 0) return UNTITLED_FILM_NAME;
+  const origin = stops[0].name;
+  if (count > 2 && stops[count - 1].name === origin) count--;
+  if (count === 1) return origin;
+  const destination = stops[count - 1].name;
+  return count === 2 ? `${origin} → ${destination}` : `${origin} → ${destination} 외 ${count - 2}곳`;
+}
+
+/** The film under its route name while its name is still automatic; returns `film` itself when nothing changes.
+ *  A film from before automatic naming counts when it kept the default name. */
+export function withAutoName(film: Film): Film {
+  if (!(film.autoName ?? film.name === LEGACY_DEFAULT_NAME)) return film;
+  const name = routeName(film.stops);
+  return film.autoName && film.name === name ? film : { ...film, name, autoName: true };
+}
+
+/** Brings a stored film up to the current model: missing settings, leg/stop consistency, failed routes retried, automatic name. */
 function repairFilm(stored: Film): Film {
   let settings = stored.settings;
   for (const key in DEFAULT_SETTINGS) {
@@ -491,7 +584,7 @@ function repairFilm(stored: Film): Film {
   if (legs.some((leg) => leg.status === 'error')) {
     legs = legs.map((leg, index) => (leg.status === 'error' ? unrouted(leg, stored.stops[index], stored.stops[index + 1]) : leg));
   }
-  return settings === stored.settings && legs === stored.legs ? stored : { ...stored, settings, legs };
+  return withAutoName(settings === stored.settings && legs === stored.legs ? stored : { ...stored, settings, legs });
 }
 
 function stopFromPlace(place: Place): Stop {
@@ -512,10 +605,13 @@ export const useEditor = create<EditorState>()((set, get) => ({
     const stored = await getFilm(id);
     if (token !== sessionToken) return;
     if (!stored) {
+      forgetLastFilm(id);
       set({ error: '영상을 찾을 수 없어요' });
       return;
     }
     const film = repairFilm(takeNewerDraft(stored) ?? stored);
+    lastOpenedFilmId = film.id;
+    rememberLastFilm(film);
     set({ film, legNotices: noticesFor(film, NO_NOTICES) });
     syncRouting();
     if (film !== stored) scheduleSave();
@@ -530,7 +626,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     set({ photos });
   },
 
-  async createFilm(name = '새 영상') {
+  async createFilm(name) {
     const film = newFilm(name);
     await saveFilm(film);
     return film.id;
@@ -544,7 +640,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   rename(name) {
     const film = get().film;
     if (!film || film.name === name) return;
-    commit({ name }, 'rename');
+    commit({ name, autoName: false }, 'rename');
   },
 
   addPlace(place, at) {
