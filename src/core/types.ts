@@ -46,6 +46,8 @@ export interface Leg {
   camera: 'auto' | 'follow' | 'overview';
   /** Geometry was drawn by hand; routing must never replace it. */
   drawn?: boolean;
+  /** Geometry is a straight-line stand-in because routing found no path; the editor offers a retry. */
+  fallback?: boolean;
 }
 
 export type MapStyleId = 'classic' | 'light' | 'dark' | 'liberty' | 'satellite' | 'outdoor';

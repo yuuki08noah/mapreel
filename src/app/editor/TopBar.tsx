@@ -1,6 +1,7 @@
+import { useRef } from 'react';
 import type { Aspect } from '../../core/types';
 import { navigate } from '../router';
-import { useEditor } from '../store';
+import { saveNow, useEditor } from '../store';
 import { Button, Icon, IconButton, Segmented } from '../ui';
 import { InlineText } from './InlineText';
 
@@ -20,10 +21,21 @@ export function TopBar() {
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
   const { rename, undo, redo, setSettings, setTab } = useEditor.getState();
+  const leaveUnsaved = useRef(false);
+
+  const leave = async () => {
+    // The unsaved version is kept as a draft either way; the first press only makes sure the failure is seen.
+    if ((await saveNow()) || leaveUnsaved.current) {
+      navigate({ name: 'library' });
+      return;
+    }
+    leaveUnsaved.current = true;
+    useEditor.setState({ error: '저장하지 못했어요. 한 번 더 누르면 그대로 나가요.' });
+  };
 
   return (
     <header className="topbar">
-      <IconButton label="뒤로" icon="back" onClick={() => navigate({ name: 'library' })} />
+      <IconButton label="뒤로" icon="back" onClick={leave} />
       <InlineText className="topbar__name" value={name} label="영상 이름" onCommit={rename} />
       <div className="topbar__history">
         <IconButton label={UNDO_LABEL} icon="undo" disabled={!canUndo} onClick={undo} />

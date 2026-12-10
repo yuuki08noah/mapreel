@@ -23,7 +23,13 @@ const EXIF_TAGS = ['DateTimeOriginal', 'CreateDate', 'GPSLatitude', 'GPSLatitude
 const IMAGE_FILE_NAME = /\.(?:jpe?g|png|webp|avif|heic|heif)$/i;
 /** Full-size decodes held in memory at once. */
 const PHOTO_CONCURRENCY = 3;
+const THUMB_EDGE = 512;
 const THUMB_QUALITY = 0.82;
+/** Longest edge a stored photo keeps: raw camera files would fill the browser's storage within a few trips. */
+const STORED_MAXIMUM_EDGE = 2560;
+const STORED_QUALITY = 0.9;
+/** Larger track files are refused unread: parsing them would freeze the page for seconds. */
+const TRACK_FILE_MAXIMUM_BYTES = 25 * 1024 * 1024;
 
 /** Reverse geocoding runs at one request per second; past this the remaining stops keep coordinate names. */
 const NAMING_BUDGET_MS = 20_000;
@@ -81,8 +87,8 @@ async function nameStops(stops: ImportedStop[]): Promise<void> {
   });
 }
 
-type ThumbType = 'image/webp' | 'image/jpeg';
-let thumbTypeDetection: Promise<ThumbType> | undefined;
+type EncodedType = 'image/webp' | 'image/jpeg';
+let encodedTypeDetection: Promise<EncodedType> | undefined;
 
 function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(width, height);
@@ -92,56 +98,86 @@ function createCanvas(width: number, height: number): OffscreenCanvas | HTMLCanv
   return canvas;
 }
 
-function encodeCanvas(canvas: OffscreenCanvas | HTMLCanvasElement, type: ThumbType): Promise<Blob> {
-  if ('convertToBlob' in canvas) return canvas.convertToBlob({ type, quality: THUMB_QUALITY });
+function encodeCanvas(canvas: OffscreenCanvas | HTMLCanvasElement, type: EncodedType, quality: number): Promise<Blob> {
+  if ('convertToBlob' in canvas) return canvas.convertToBlob({ type, quality });
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('thumbnail encoding failed'))), type, THUMB_QUALITY);
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('image encoding failed'))), type, quality);
   });
 }
 
 /** Safari cannot encode WebP and silently returns PNG instead; probe once and use JPEG there. */
-async function detectThumbType(): Promise<ThumbType> {
+async function detectEncodedType(): Promise<EncodedType> {
   const canvas = createCanvas(1, 1);
   // Chromium refuses to encode a canvas that never had a rendering context.
   canvas.getContext('2d');
-  const probe = await encodeCanvas(canvas, 'image/webp');
+  const probe = await encodeCanvas(canvas, 'image/webp', THUMB_QUALITY);
   return probe.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
+}
+
+/** The image decoded upright (EXIF orientation applied), with the type this browser encodes copies in. */
+function decodeUpright(blob: Blob): Promise<[ImageBitmap, EncodedType]> {
+  return Promise.all([createImageBitmap(blob, { imageOrientation: 'from-image' }), (encodedTypeDetection ??= detectEncodedType())]);
+}
+
+/** Size of a `width` × `height` image fitted within `maximumEdge` on its longest side; never enlarges. */
+export function fitWithin(width: number, height: number, maximumEdge: number): { width: number; height: number } {
+  const scale = Math.min(1, maximumEdge / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+async function encodeScaled(bitmap: ImageBitmap, maximumEdge: number, type: EncodedType, quality: number): Promise<Blob> {
+  const size = fitWithin(bitmap.width, bitmap.height, maximumEdge);
+  const canvas = createCanvas(size.width, size.height);
+  const context = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null;
+  if (!context) throw new Error('2d canvas unavailable');
+  if (type === 'image/jpeg') {
+    // JPEG has no alpha: transparent pixels would turn black.
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, size.width, size.height);
+  }
+  context.imageSmoothingQuality = 'high';
+  context.drawImage(bitmap, 0, 0, size.width, size.height);
+  return encodeCanvas(canvas, type, quality);
 }
 
 /** Makes a thumbnail Blob (max edge `size`) from an image Blob. `width`/`height` are the source image's
  *  pixel size after applying its EXIF orientation. */
-export async function makeThumb(blob: Blob, size = 512): Promise<{ thumb: Blob; width: number; height: number }> {
-  const [bitmap, thumbType] = await Promise.all([
-    createImageBitmap(blob, { imageOrientation: 'from-image' }),
-    (thumbTypeDetection ??= detectThumbType()),
-  ]);
+export async function makeThumb(blob: Blob, size = THUMB_EDGE): Promise<{ thumb: Blob; width: number; height: number }> {
+  const [bitmap, type] = await decodeUpright(blob);
   try {
-    const scale = Math.min(1, size / Math.max(bitmap.width, bitmap.height));
-    const canvas = createCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
-    const context = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | CanvasRenderingContext2D | null;
-    if (!context) throw new Error('2d canvas unavailable');
-    if (thumbType === 'image/jpeg') {
-      // JPEG has no alpha: transparent pixels would turn black.
-      context.fillStyle = '#fff';
-      context.fillRect(0, 0, canvas.width, canvas.height);
-    }
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return { thumb: await encodeCanvas(canvas, thumbType), width: bitmap.width, height: bitmap.height };
+    return { thumb: await encodeScaled(bitmap, size, type, THUMB_QUALITY), width: bitmap.width, height: bitmap.height };
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** What a photo file is stored as: a thumbnail plus the file itself, or an upright copy fitted within
+ *  `STORED_MAXIMUM_EDGE` when the file is larger than that and the copy takes fewer bytes.
+ *  `width`/`height` are the stored image's pixel size after applying its EXIF orientation. */
+export async function prepareStoredImage(file: Blob): Promise<Pick<PhotoRecord, 'blob' | 'thumb' | 'width' | 'height'>> {
+  const [bitmap, type] = await decodeUpright(file);
+  try {
+    const oversized = Math.max(bitmap.width, bitmap.height) > STORED_MAXIMUM_EDGE;
+    const [thumb, fitted] = await Promise.all([
+      encodeScaled(bitmap, THUMB_EDGE, type, THUMB_QUALITY),
+      oversized ? encodeScaled(bitmap, STORED_MAXIMUM_EDGE, type, STORED_QUALITY) : null,
+    ]);
+    if (fitted && fitted.size < file.size) return { blob: fitted, thumb, ...fitWithin(bitmap.width, bitmap.height, STORED_MAXIMUM_EDGE) };
+    return { blob: file, thumb, width: bitmap.width, height: bitmap.height };
   } finally {
     bitmap.close();
   }
 }
 
 async function readPhoto(file: File, parseExif: ExifParser): Promise<PhotoRecord | null> {
-  const [thumbnail, tags] = await Promise.all([
-    makeThumb(file).catch(() => null),
+  const [stored, tags] = await Promise.all([
+    prepareStoredImage(file).catch(() => null),
     parseExif(file, EXIF_TAGS).catch(() => undefined),
   ]);
   // Not decodable in this browser (HEIC outside Safari, damaged file): there is nothing to show.
-  if (!thumbnail) return null;
+  if (!stored) return null;
 
-  const photo: PhotoRecord = { id: crypto.randomUUID(), blob: file, ...thumbnail, name: file.name };
+  const photo: PhotoRecord = { id: crypto.randomUUID(), ...stored, name: file.name };
   const latitude: unknown = tags?.latitude;
   const longitude: unknown = tags?.longitude;
   // 0,0 is what cameras write without a GPS fix.
@@ -188,6 +224,9 @@ export async function importPhotos(files: File[]): Promise<{ stops: ImportedStop
 }
 
 async function readTrackFile(file: File): Promise<GeoJSON> {
+  if (file.size > TRACK_FILE_MAXIMUM_BYTES) {
+    throw new Error(`파일이 너무 큽니다. ${TRACK_FILE_MAXIMUM_BYTES / (1024 * 1024)}MB 이하인 파일을 사용하세요.`);
+  }
   const text = (await file.text()).trim();
   if (text.startsWith('{') || text.startsWith('[')) {
     try {

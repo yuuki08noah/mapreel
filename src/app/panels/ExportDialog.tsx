@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { canonicalViewport } from '../../core/defaults';
 import type { Film } from '../../core/types';
-import type { ExportProgress } from '../../render/exporter';
+import type { ExportProgress, ExportWarning } from '../../render/exporter';
 import { Button, Dialog, Notice, Progress } from '../ui';
 import { loadExporter } from './exporterLoader';
 import { formatBytes, formatRemaining, sanitizeFileName } from './format';
@@ -12,6 +12,8 @@ export interface ExportJob {
   film: Film;
   /** Set for the quick preview: render only the first N seconds. */
   limitSeconds?: number;
+  /** Where a large film is streamed to: the file the user picked in the export click. Never set for a preview. */
+  file?: FileSystemFileHandle;
 }
 
 const PHASE_LABEL: Record<ExportProgress['phase'], string> = {
@@ -24,7 +26,7 @@ const PHASE_LABEL: Record<ExportProgress['phase'], string> = {
 
 type RunState =
   | { status: 'running' }
-  | { status: 'done'; url: string; bytes: number }
+  | { status: 'done'; url: string; file: File; shareable: boolean }
   | { status: 'error'; message: string };
 
 const RUNNING: RunState = { status: 'running' };
@@ -32,6 +34,15 @@ const RUNNING: RunState = { status: 'running' };
 /** Stable ref callback: moves keyboard focus to the main action when a finished run swaps the footer. */
 function focusWhenMounted(element: HTMLElement | null): void {
   element?.focus({ preventScroll: true });
+}
+
+/** True where the system share sheet takes video files (phones, mostly). */
+function canShareFile(file: File): boolean {
+  try {
+    return typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
 }
 
 export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => void }) {
@@ -42,6 +53,11 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [tabWasHidden, setTabWasHidden] = useState(false);
+  const [shareFailed, setShareFailed] = useState(false);
+  const [warnings, setWarnings] = useState<ExportWarning[]>([]);
+  // A failed or cancelled run removes its half-written file, so a retry gets a newly picked one.
+  const [target, setTarget] = useState(isPreview ? undefined : job.file);
+  const fileName = `${sanitizeFileName(film.name)}${isPreview ? '-미리보기' : ''}.mp4`;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
 
@@ -62,6 +78,10 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
     const onProgress = (next: ExportProgress) => {
       latestProgress = next;
       if (progressFrame === 0) progressFrame = requestAnimationFrame(flushProgress);
+    };
+    const onWarning = (warning: ExportWarning) => {
+      if (controller.signal.aborted) return;
+      setWarnings((shown) => (shown.some((known) => known.code === warning.code) ? shown : [...shown, warning]));
     };
 
     const requestWakeLock = () => {
@@ -92,13 +112,15 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
     loadExporter()
       .then((exporter) => {
         controller.signal.throwIfAborted();
-        return exporter.exportVideo({ film, host, onProgress, signal: controller.signal, limitSeconds });
+        return exporter.exportVideo({ film, host, onProgress, onWarning, signal: controller.signal, limitSeconds, file: target });
       })
       .then(
         (video) => {
           if (controller.signal.aborted) return;
-          resultUrl = URL.createObjectURL(video);
-          setRun({ status: 'done', url: resultUrl, bytes: video.size });
+          // Streamed to disk, the result already is the saved file and carries the name the user gave it.
+          const file = video instanceof File ? video : new File([video], fileName, { type: video.type || 'video/mp4' });
+          resultUrl = URL.createObjectURL(file);
+          setRun({ status: 'done', url: resultUrl, file, shareable: canShareFile(file) });
         },
         (error: unknown) => {
           if (controller.signal.aborted) return;
@@ -114,7 +136,7 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
       stopWatching();
       if (resultUrl) URL.revokeObjectURL(resultUrl);
     };
-  }, [film, limitSeconds, attempt]);
+  }, [film, limitSeconds, fileName, target, attempt]);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -131,16 +153,40 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
     return () => observer.disconnect();
   }, [run.status, viewport.width]);
 
-  const retry = () => {
+  const retry = async () => {
+    let nextTarget = target;
+    if (target) {
+      // The save dialog only opens inside a click; the exporter module is loaded by now, so this resolves at once.
+      const exporter = await loadExporter();
+      const picked = await exporter.pickExportFile(fileName);
+      if (!picked) return;
+      nextTarget = picked;
+    }
+    setTarget(nextTarget);
     setRun(RUNNING);
     setProgress(null);
     setTabWasHidden(false);
+    setWarnings([]);
     setAttempt(attempt + 1);
+  };
+
+  const share = (file: File) => {
+    setShareFailed(false);
+    navigator.share({ files: [file], title: film.name }).catch((error: unknown) => {
+      // Closing the share sheet without choosing anything is not a failure.
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      console.warn('Sharing the video failed', error);
+      setShareFailed(true);
+    });
   };
 
   const stageBox = { aspectRatio: `${viewport.width} / ${viewport.height}`, maxWidth: `calc(52dvh * ${viewport.width / viewport.height})` };
   const fraction = progress && progress.phase !== 'preparing' && progress.totalFrames > 0 ? progress.frame / progress.totalFrames : null;
-  const fileName = `${sanitizeFileName(film.name)}${isPreview ? '-미리보기' : ''}.mp4`;
+  const warningNotices = warnings.map((warning) => (
+    <Notice key={warning.code} tone="warning">
+      {warning.message}
+    </Notice>
+  ));
 
   let title = isPreview ? '미리보기 만드는 중' : 'MP4 내보내는 중';
   if (run.status === 'done') title = isPreview ? `처음 ${limitSeconds}초 미리보기` : '내보내기 완료';
@@ -157,16 +203,26 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
         run.status === 'running' ? (
           <Button onClick={onClose}>취소</Button>
         ) : run.status === 'done' ? (
-          <>
-            <Button onClick={onClose}>닫기</Button>
-            <a ref={focusWhenMounted} className="ui-btn ui-btn--primary ui-btn--md" href={run.url} download={fileName}>
-              <span className="ui-btn__content">{isPreview ? '미리보기 저장' : 'MP4 저장'}</span>
-            </a>
-          </>
+          target ? (
+            <>
+              {run.shareable ? <Button onClick={() => share(run.file)}>공유</Button> : null}
+              <Button ref={focusWhenMounted} variant="primary" onClick={onClose}>
+                닫기
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button onClick={onClose}>닫기</Button>
+              {run.shareable ? <Button onClick={() => share(run.file)}>공유</Button> : null}
+              <a ref={focusWhenMounted} className="ui-btn ui-btn--primary ui-btn--md" href={run.url} download={run.file.name}>
+                <span className="ui-btn__content">{isPreview ? '미리보기 저장' : 'MP4 저장'}</span>
+              </a>
+            </>
+          )
         ) : (
           <>
             <Button onClick={onClose}>닫기</Button>
-            <Button ref={focusWhenMounted} variant="primary" onClick={retry}>
+            <Button ref={focusWhenMounted} variant="primary" onClick={() => void retry()}>
               다시 시도
             </Button>
           </>
@@ -188,6 +244,7 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
             </div>
             <Progress label="내보내기 진행률" value={fraction} />
           </div>
+          {warningNotices}
           <Notice tone="warning">
             {tabWasHidden
               ? '탭이 가려진 동안에는 렌더링이 멈춰요. 끝날 때까지 이 탭을 화면에 띄워 두세요.'
@@ -198,8 +255,11 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
         <div className="export-run">
           <video className="export-result" style={stageBox} src={run.url} controls playsInline />
           <p className="export-run__meta">
-            {fileName} · {formatBytes(run.bytes)}
+            {run.file.name} · {formatBytes(run.file.size)}
           </p>
+          {target ? <Notice tone="success">고른 위치에 저장했어요.</Notice> : null}
+          {warningNotices}
+          {shareFailed ? <Notice tone="warning">공유하지 못했어요. {target ? '저장한 파일을 직접 보내 주세요.' : '파일로 저장한 뒤 보내 주세요.'}</Notice> : null}
         </div>
       ) : (
         <Notice tone="danger">{run.message}</Notice>

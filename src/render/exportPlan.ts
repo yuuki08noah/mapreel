@@ -5,6 +5,49 @@ export const AUDIO_CHANNELS = 2;
 export const AUDIO_BITRATE = 192_000;
 export const KEY_FRAME_INTERVAL_SECONDS = 2;
 
+const MEBIBYTE = 1024 ** 2;
+const GIBIBYTE = 1024 ** 3;
+/** Share of device memory one in-memory export may take as output; chunks and the assembled file coexist, so RAM peaks near twice this. */
+const MEMORY_EXPORT_SHARE = 0.1875;
+/** `navigator.deviceMemory` stand-in for browsers that do not report it (Safari, Firefox). */
+const UNREPORTED_DEVICE_MEMORY = 3;
+/** Below this share of the limit an in-memory export needs no second thought. */
+const COMFORTABLE_SHARE = 0.5;
+
+/** Largest output, in bytes, the in-memory path attempts on a device with this much RAM (GiB, as `navigator.deviceMemory` reports it). */
+export function memoryExportLimit(deviceMemoryGigabytes: number | undefined): number {
+  const memory = Math.min(8, Math.max(1, deviceMemoryGigabytes ?? UNREPORTED_DEVICE_MEMORY));
+  return Math.round(memory * MEMORY_EXPORT_SHARE * GIBIBYTE);
+}
+
+export interface ExportStoragePlan {
+  /** `disk`: big enough that it should be streamed into a file the user picks first. `memory`: assembled in RAM, then downloaded. */
+  mode: 'disk' | 'memory';
+  /** False when the export is too large to attempt here. */
+  allowed: boolean;
+  /** Korean line to show with the estimate; null when there is nothing to say. */
+  warning: string | null;
+}
+
+function formatSize(bytes: number): string {
+  return bytes >= GIBIBYTE ? `${(bytes / GIBIBYTE).toFixed(1)}GB` : `${Math.round(bytes / MEBIBYTE)}MB`;
+}
+
+/** Decides where an export of `estimatedBytes` can be written before a single frame is rendered. */
+export function planExportStorage(estimatedBytes: number, canStreamToDisk: boolean, deviceMemoryGigabytes: number | undefined): ExportStoragePlan {
+  const limit = memoryExportLimit(deviceMemoryGigabytes);
+  if (estimatedBytes <= limit * COMFORTABLE_SHARE) return { mode: 'memory', allowed: true, warning: null };
+  if (canStreamToDisk) return { mode: 'disk', allowed: true, warning: null };
+  if (estimatedBytes <= limit) {
+    return { mode: 'memory', allowed: true, warning: '영상이 커서 메모리가 모자랄 수 있어요. 다른 탭과 앱을 닫고 내보내 주세요.' };
+  }
+  return {
+    mode: 'memory',
+    allowed: false,
+    warning: `영상이 너무 커요(약 ${formatSize(estimatedBytes)}). 이 브라우저에서는 ${formatSize(limit)}까지 만들 수 있어요. 해상도나 프레임 수를 낮춰 주세요.`,
+  };
+}
+
 /** Target bits per second for a 16:9 frame of the given short side, at 30 and 60 fps. */
 const BITRATE_BY_SHORT_SIDE: { shortSide: number; at30: number; at60: number }[] = [
   { shortSide: 720, at30: 6_000_000, at60: 9_000_000 },

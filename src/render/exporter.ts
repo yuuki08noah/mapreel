@@ -2,7 +2,11 @@
 import { RESOLUTION_SIZE, canonicalViewport } from '../core/defaults';
 import { buildTimeline } from '../core/timeline';
 import type { Film } from '../core/types';
-import { AUDIO_BITRATE, videoBitrate } from './exportPlan';
+import { AUDIO_BITRATE, videoBitrate, type ExportStoragePlan } from './exportPlan';
+import { storagePlanFor } from './exportStorage';
+
+export type { ExportStoragePlan } from './exportPlan';
+export { pickExportFile } from './exportStorage';
 
 export interface ExportProgress {
   phase: 'preparing' | 'rendering' | 'encoding' | 'finalizing' | 'done';
@@ -10,6 +14,13 @@ export interface ExportProgress {
   totalFrames: number;
   /** seconds remaining, estimated */
   eta: number | null;
+}
+
+/** Something that did not stop the export but changes what the user gets. */
+export interface ExportWarning {
+  code: 'audio-missing' | 'audio-unsupported' | 'audio-undecodable' | 'logo-missing';
+  /** Korean, ready to show. */
+  message: string;
 }
 
 export interface ExportOptions {
@@ -20,6 +31,16 @@ export interface ExportOptions {
   signal: AbortSignal;
   /** Render only the first N seconds (quick preview). */
   limitSeconds?: number;
+  /**
+   * Called while the export prepares, before the first frame, for every problem that changes the result
+   * (music or logo left out). Without it warnings only reach the console.
+   */
+  onWarning?: (warning: ExportWarning) => void;
+  /**
+   * Stream the MP4 straight into this file (from `pickExportFile`) instead of assembling it in memory.
+   * The resolved Blob is then the saved file itself: there is nothing left to download.
+   */
+  file?: FileSystemFileHandle;
 }
 
 export interface ExportEstimate {
@@ -39,6 +60,15 @@ export function estimateExport(film: Film): ExportEstimate {
   const duration = buildTimeline(film, canonicalViewport(settings.aspect)).duration;
   const bitsPerSecond = videoBitrate(width, height, fps) + (settings.audioId && settings.audioVolume > 0 ? AUDIO_BITRATE : 0);
   return { width, height, fps, duration, frames: Math.round(duration * fps), bytes: Math.round((bitsPerSecond * duration) / 8) };
+}
+
+/**
+ * Where an export of this size can go in this browser. `mode: 'disk'` asks the caller to get a file from
+ * `pickExportFile` inside the export click and pass it as `ExportOptions.file`; `allowed: false` means the film is
+ * too large to assemble in memory here and `exportVideo` would refuse it.
+ */
+export function exportStorageMode(estimate: ExportEstimate): ExportStoragePlan {
+  return storagePlanFor(estimate.bytes);
 }
 
 /** True when this browser can encode H.264 via WebCodecs at the film's size. */

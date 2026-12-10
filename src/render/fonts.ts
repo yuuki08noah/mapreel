@@ -1,4 +1,5 @@
 import type { Film, FontId } from '../core/types';
+import { attributionFor } from '../map/attribution';
 
 // @font-face rules are fetched per face on first use; Noto Sans KR alone is ~90 KB of CSS.
 const FONT_STYLESHEETS: Record<FontId, () => Promise<unknown>> = {
@@ -20,7 +21,7 @@ const OVERLAY_FONT_FAMILY: Record<FontId, string> = {
 
 export const FLAG_FONT_FAMILY = "'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif";
 
-const OVERLAY_FONT_WEIGHTS = [400, 500, 600, 700] as const;
+const OVERLAY_FONT_WEIGHTS = [400, 500, 600, 700, 800] as const;
 
 /** Labels the overlay draws itself; listed so their glyph subsets are loaded before the first frame. */
 export const OVERLAY_LABELS = { distance: '이동 거리', stops: '장소', countries: '나라' } as const;
@@ -40,7 +41,9 @@ export function currentFontEpoch(): number {
 }
 
 function filmText(film: Film): string {
-  const parts = [film.name, film.settings.title, film.settings.subtitle, '0123456789,./ kmi…', ...Object.values(OVERLAY_LABELS)];
+  const { title, subtitle } = film.settings;
+  // The bold card sets the title and kicker in capitals; the postcard adds dates and a "from → to" line.
+  const parts = [film.name, title, subtitle, film.name.toUpperCase(), title.toUpperCase(), subtitle.toUpperCase(), '0123456789,./ kmi…–→', attributionFor(film.settings), ...Object.values(OVERLAY_LABELS)];
   for (const stop of film.stops) {
     parts.push(stop.name);
     if (stop.caption) parts.push(stop.caption);

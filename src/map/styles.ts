@@ -1,5 +1,6 @@
 import type {
   ColorReliefLayerSpecification,
+  ExpressionSpecification,
   HillshadeLayerSpecification,
   SkySpecification,
   SourceSpecification,
@@ -17,7 +18,9 @@ export const FONT_BOLD = ['Noto Sans Bold'];
 export const LOCAL_IDEOGRAPH_FONT_FAMILY = "'Noto Sans KR Variable', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', sans-serif";
 
 const OPENFREEMAP_STYLES = 'https://tiles.openfreemap.org/styles/';
-const OPENFREEMAP_TILES = 'https://tiles.openfreemap.org/planet';
+export const OPENFREEMAP_TILES = 'https://tiles.openfreemap.org/planet';
+/** A basemap that has not answered by then is given up on, and the offline style is used instead. */
+const STYLE_REQUEST_TIMEOUT_MS = 15000;
 const SATELLITE_TILES = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const TERRARIUM_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 const TERRAIN_ATTRIBUTION = '<a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank">Mapzen Terrain</a>';
@@ -82,7 +85,7 @@ const NIGHT_SKY: SkySpecification = {
 const DARK_INK = '#141a2a';
 const SOFT_SHADOW_CASING = { color: '#0c1222', opacity: 0.22, blur: 2.5, extraWidth: 4 };
 
-const CLASSIC = {
+export const CLASSIC = {
   ocean: '#9fd0ee',
   shallows: '#c9e7f8',
   land: '#f5f0e6',
@@ -90,6 +93,25 @@ const CLASSIC = {
   coast: '#9db9c9',
   countryLabel: '#857b6a',
 };
+
+/** Layers of the classic style that other code places layers next to or restyles. */
+export const CLASSIC_LAYER = {
+  borders: 'country-borders',
+  coastline: 'coastline',
+  labels: 'country-labels',
+} as const;
+
+/** Close-up layers of the classic style, see classicDetail.ts. Tiles are requested from the minimum zoom on, half a level before anything of them shows. */
+export const CLASSIC_DETAIL_SOURCE = 'classic-detail';
+export const CLASSIC_DETAIL_MIN_ZOOM = 4.5;
+
+/** How every OpenMapTiles basemap writes a place name: Latin and local spelling together where they differ. */
+export const OPEN_MAP_TILES_NAME: ExpressionSpecification = [
+  'case',
+  ['has', 'name:nonlatin'],
+  ['concat', ['get', 'name:latin'], '\n', ['get', 'name:nonlatin']],
+  ['coalesce', ['get', 'name_en'], ['get', 'name']],
+];
 
 function hillshade(shadow: string, highlight: string, accent: string, exaggeration: number): StylePalette['relief'] {
   return {
@@ -230,21 +252,21 @@ function classicStyle(atlas: CountryAtlas): StyleSpecification {
       },
       { id: 'country-land', type: 'fill', source: COUNTRIES_SOURCE, paint: { 'fill-color': CLASSIC.land } },
       {
-        id: 'country-borders',
+        id: CLASSIC_LAYER.borders,
         type: 'line',
         source: 'country-borders',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': CLASSIC.border, 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 4, 0.9, 8, 1.6] },
       },
       {
-        id: 'coastline',
+        id: CLASSIC_LAYER.coastline,
         type: 'line',
         source: 'country-coast',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': CLASSIC.coast, 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 4, 0.8, 8, 1.3] },
       },
       {
-        id: 'country-labels',
+        id: CLASSIC_LAYER.labels,
         type: 'symbol',
         source: 'country-labels',
         filter: ['>=', ['zoom'], ['get', 'minZoom']],
@@ -264,15 +286,7 @@ function classicStyle(atlas: CountryAtlas): StyleSpecification {
 }
 
 function satelliteStyle(): StyleSpecification {
-  const placeName: SymbolLayerSpecification['layout'] = {
-    'text-field': [
-      'case',
-      ['has', 'name:nonlatin'],
-      ['concat', ['get', 'name:latin'], '\n', ['get', 'name:nonlatin']],
-      ['coalesce', ['get', 'name_en'], ['get', 'name']],
-    ],
-    'text-max-width': 8,
-  };
+  const placeName: SymbolLayerSpecification['layout'] = { 'text-field': OPEN_MAP_TILES_NAME, 'text-max-width': 8 };
   const placePaint = { 'text-color': '#ffffff', 'text-halo-color': 'rgba(6, 10, 18, 0.8)', 'text-halo-width': 1.3, 'text-halo-blur': 0.4 };
   return {
     version: 8,
@@ -359,7 +373,7 @@ const remoteStyles = new Map<string, Promise<StyleSpecification>>();
 function fetchOpenFreeMapStyle(name: string): Promise<StyleSpecification> {
   let request = remoteStyles.get(name);
   if (!request) {
-    request = fetch(OPENFREEMAP_STYLES + name)
+    request = fetch(OPENFREEMAP_STYLES + name, { signal: AbortSignal.timeout(STYLE_REQUEST_TIMEOUT_MS) })
       .then((response) => {
         if (!response.ok) throw new Error(`style "${name}" request failed: ${response.status}`);
         return response.json() as Promise<StyleSpecification>;
@@ -390,7 +404,7 @@ export async function loadBaseStyle(id: MapStyleId): Promise<BaseStyle> {
   const palette = PALETTES[id];
   if (id === 'classic') {
     const atlas = await loadCountryAtlas();
-    return { id, style: classicStyle(atlas), palette, countryFillBeforeId: 'country-borders', reliefBeforeId: 'country-borders', reliefAlwaysOn: false, atlas };
+    return { id, style: classicStyle(atlas), palette, countryFillBeforeId: CLASSIC_LAYER.borders, reliefBeforeId: CLASSIC_LAYER.borders, reliefAlwaysOn: false, atlas };
   }
   if (id === 'satellite') {
     return { id, style: satelliteStyle(), palette, countryFillBeforeId: null, reliefBeforeId: null, reliefAlwaysOn: false, atlas: null };

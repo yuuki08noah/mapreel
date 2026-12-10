@@ -1,23 +1,27 @@
 // Frame-exact offline render: steps the scene one frame at a time, composites map + overlay, encodes to MP4.
 // Loaded lazily by exporter.ts so the editor does not pay for mediabunny until an export starts.
-import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, type AudioCodec } from 'mediabunny';
+import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, StreamTarget } from 'mediabunny';
 import { CANONICAL_SHORT_SIDE, RESOLUTION_SIZE, canonicalViewport } from '../core/defaults';
-import { buildTimeline, frameAt } from '../core/timeline';
-import type { FilmSettings, Stop } from '../core/types';
-import type { MapScene, SceneOptions } from '../map/scene';
+import { buildTimeline, frameAt, type Segment } from '../core/timeline';
+import type { Film } from '../core/types';
 import { getAudio, getPhoto, photoBitmap } from '../storage/db';
 import { renderSoundtrack } from './audio';
+import { photoDateRange, type DateRange } from './dateRange';
 import { pickAudioCodec, pickVideoEncoding } from './encoding';
-import { AUDIO_BITRATE, KEY_FRAME_INTERVAL_SECONDS } from './exportPlan';
-import type { ExportOptions, ExportProgress } from './exporter';
+import { AUDIO_BITRATE, KEY_FRAME_INTERVAL_SECONDS, videoBitrate } from './exportPlan';
+import { inMemoryPlanFor } from './exportStorage';
+import type { ExportOptions, ExportProgress, ExportWarning } from './exporter';
 import { loadOverlayFonts } from './fonts';
 import { drawOverlay, drawTiltShift, photoCardImageSize, type OverlayContext } from './overlay';
+import { destroyWhenStarted, startScene, type RenderScene, type SceneFactory } from './sceneStartup';
+import { prepareSoundtrack } from './soundtrack';
+import { StopPhotos, type PhotoDecoder } from './stopPhotos';
 
-/** The part of MapScene the renderer drives; the only seam, so the pipeline can be exercised without MapLibre. */
-export type RenderScene = Pick<MapScene, 'setFilm' | 'applyFrame' | 'renderedIdle' | 'getCanvas' | 'destroy'>;
-export type SceneFactory = (options: SceneOptions) => Promise<RenderScene>;
+export type { RenderScene, SceneFactory } from './sceneStartup';
 
 const UNSUPPORTED_ENCODER_MESSAGE = '이 브라우저에서는 이 해상도로 영상을 만들 수 없습니다. 해상도를 낮추거나 최신 Chrome·Edge에서 다시 시도해 주세요.';
+const TOO_LARGE_MESSAGE = '영상이 너무 커서 이 브라우저에서는 만들 수 없어요. 해상도나 프레임 수를 낮춰 주세요.';
+const LOGO_MISSING: ExportWarning = { code: 'logo-missing', message: '로고 이미지를 찾을 수 없어요. 이대로 두면 로고 없는 영상이 만들어져요.' };
 
 const PROGRESS_INTERVAL_MS = 250;
 const ETA_WINDOW_FRAMES = 120;
@@ -25,6 +29,10 @@ const ETA_WINDOW_FRAMES = 120;
 const ETA_MINIMUM_FRAMES = 8;
 /** Longest the loop runs without handing control back, so clicks (cancel) and progress paints are never starved. */
 const YIELD_INTERVAL_MS = 30;
+/** Streamed files reserve room for their index up front; the packet counts get this much slack over the expected number. */
+const PACKET_COUNT_SLACK = 1.34;
+/** Shortest audio packet any MP4 audio encoder here produces, for sizing that reserve. */
+const SHORTEST_AUDIO_PACKET_SECONDS = 0.01;
 
 function abortError(): DOMException {
   return new DOMException('내보내기를 취소했습니다.', 'AbortError');
@@ -54,76 +62,48 @@ function nextMacrotask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-async function loadSoundtrack(settings: FilmSettings, duration: number): Promise<{ buffer: AudioBuffer; codec: AudioCodec } | null> {
-  if (!settings.audioId || settings.audioVolume <= 0) return null;
-  try {
-    const record = await getAudio(settings.audioId);
-    if (!record) return null;
-    const codec = await pickAudioCodec();
-    if (!codec) {
-      console.warn('No AAC or Opus encoder available; exporting without audio.');
-      return null;
-    }
-    return { codec, buffer: await renderSoundtrack(record, duration, settings.audioVolume) };
-  } catch (error) {
-    console.warn('Soundtrack could not be decoded; exporting without audio.', error);
-    return null;
-  }
+/**
+ * Thumbnails are sharp enough for small outputs; when the photo card is drawn larger than the thumbnail,
+ * the original is decoded at exactly the drawn size.
+ */
+function exportPhotoDecoder(cardSize: { width: number; height: number }): PhotoDecoder {
+  return {
+    thumbnail: photoBitmap,
+    async sharp(id, thumbnail) {
+      const fit = Math.min(cardSize.width / thumbnail.width, cardSize.height / thumbnail.height);
+      if (fit <= 1) return null;
+      const record = await getPhoto(id);
+      if (!record) return null;
+      // Never enlarge past the original: beyond that the canvas scales just as well at draw time.
+      const enlargement = Math.min(fit, Math.max(record.width, record.height) / Math.max(thumbnail.width, thumbnail.height));
+      if (enlargement <= 1) return null;
+      return createImageBitmap(record.blob, {
+        resizeWidth: Math.round(thumbnail.width * enlargement),
+        resizeHeight: Math.round(thumbnail.height * enlargement),
+        resizeQuality: 'high',
+      });
+    },
+  };
 }
 
-/**
- * Holds the photos of the stop currently on screen. Thumbnails are sharp enough for small outputs; when the card
- * is drawn larger than the thumbnail, the original is decoded at exactly the drawn size. Swapping per stop keeps
- * memory flat however many photos the film has.
- */
-class StopPhotos {
-  readonly bitmaps = new Map<string, ImageBitmap>();
-  private readonly owned: ImageBitmap[] = [];
-
-  constructor(private readonly cardSize: { width: number; height: number }) {}
-
-  async show(stop: Stop | undefined): Promise<void> {
-    this.clear();
-    if (!stop) return;
-    await Promise.all(stop.photoIds.map(async (id) => {
-      try {
-        const bitmap = await this.decode(id);
-        if (bitmap) this.bitmaps.set(id, bitmap);
-      } catch (error) {
-        console.warn(`Photo ${id} could not be decoded; leaving it out of the export.`, error);
-      }
-    }));
+/** The postcard card prints when the trip happened; only that design pays for reading every photo record. */
+async function filmDateRange(film: Film): Promise<DateRange | null> {
+  const { settings } = film;
+  if (settings.cardDesign !== 'postcard' || !(settings.intro || settings.outro)) return null;
+  const takenAt = new Map<string, number>();
+  for (const stop of film.stops) {
+    for (const photoId of stop.photoIds) {
+      const record = await getPhoto(photoId).catch(() => undefined);
+      if (record?.takenAt !== undefined) takenAt.set(photoId, record.takenAt);
+    }
   }
-
-  clear(): void {
-    this.bitmaps.clear();
-    for (const bitmap of this.owned) bitmap.close();
-    this.owned.length = 0;
-  }
-
-  private async decode(id: string): Promise<ImageBitmap | null> {
-    const thumbnail = await photoBitmap(id);
-    if (!thumbnail) return null;
-    const fit = Math.min(this.cardSize.width / thumbnail.width, this.cardSize.height / thumbnail.height);
-    if (fit <= 1) return thumbnail;
-    const record = await getPhoto(id);
-    if (!record) return thumbnail;
-    // Never enlarge past the original: beyond that the canvas scales just as well at draw time.
-    const enlargement = Math.min(fit, Math.max(record.width, record.height) / Math.max(thumbnail.width, thumbnail.height));
-    if (enlargement <= 1) return thumbnail;
-    const sharp = await createImageBitmap(record.blob, {
-      resizeWidth: Math.round(thumbnail.width * enlargement),
-      resizeHeight: Math.round(thumbnail.height * enlargement),
-      resizeQuality: 'high',
-    });
-    this.owned.push(sharp);
-    return sharp;
-  }
+  return photoDateRange(film.stops, (photoId) => takenAt.get(photoId));
 }
 
 export async function renderFilm(options: ExportOptions, createScene: SceneFactory): Promise<Blob> {
   const { film, signal, onProgress } = options;
   const { settings } = film;
+  const warn = options.onWarning ?? ((warning: ExportWarning) => console.warn(warning.message));
   const viewport = canonicalViewport(settings.aspect);
   const { width, height } = RESOLUTION_SIZE(settings.resolution, settings.aspect);
   const fps = settings.fps;
@@ -132,6 +112,13 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
   const totalFrames = Math.round(duration * fps);
   if (totalFrames < 1) throw new Error('내보낼 장면이 없습니다. 장소를 먼저 추가해 주세요.');
   if (signal.aborted) throw abortError();
+  if (!options.file) {
+    // Refused before any work: an in-memory export this large would fail only after every frame had been rendered.
+    const wantsMusic = settings.audioId !== null && settings.audioVolume > 0;
+    const estimatedBytes = ((videoBitrate(width, height, fps) + (wantsMusic ? AUDIO_BITRATE : 0)) * duration) / 8;
+    const inMemory = inMemoryPlanFor(estimatedBytes);
+    if (!inMemory.allowed) throw new Error(inMemory.warning ?? TOO_LARGE_MESSAGE);
+  }
 
   const report = (phase: ExportProgress['phase'], frame: number, eta: number | null) => onProgress({ phase, frame, totalFrames, eta });
   report('preparing', 0, null);
@@ -149,30 +136,47 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
   options.host.appendChild(container);
 
   const overlayScale = width / viewport.width;
-  const stopPhotos = new StopPhotos(photoCardImageSize(width, height, overlayScale));
+  const stopPhotos = new StopPhotos(exportPhotoDecoder(photoCardImageSize(width, height, overlayScale)));
   let scenePromise: Promise<RenderScene> | null = null;
   let scene: RenderScene | null = null;
-  let output: Output<Mp4OutputFormat, BufferTarget> | null = null;
+  let output: Output<Mp4OutputFormat, BufferTarget | StreamTarget> | null = null;
+  let writable: FileSystemWritableFileStream | null = null;
   try {
     const context = outputCanvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('2D canvas context unavailable');
     const encoding = await abortable(pickVideoEncoding(width, height, fps), signal);
     if (!encoding) throw new Error(UNSUPPORTED_ENCODER_MESSAGE);
 
-    scenePromise = createScene({
+    scenePromise = startScene(createScene, {
       container: mapMount,
       settings,
       interactive: false,
       pixelRatio: Math.min(width, height) / CANONICAL_SHORT_SIDE,
       preserveDrawingBuffer: true,
       photos: photoBitmap,
-    });
-    const [createdScene, soundtrack] = await abortable(Promise.all([scenePromise, loadSoundtrack(settings, duration), loadOverlayFonts(film)]), signal);
+    }, signal);
+    const logoId = settings.logoId;
+    const [createdScene, soundtrack, dateRange, logo] = await abortable(Promise.all([
+      scenePromise,
+      prepareSoundtrack(settings, duration, { record: getAudio, codec: pickAudioCodec, render: renderSoundtrack }, warn),
+      filmDateRange(film),
+      logoId === null ? null : photoBitmap(logoId),
+      loadOverlayFonts(film),
+    ]), signal);
     // The scene was created with these settings, so only the film data is still missing.
     scene = createdScene;
     scene.setFilm(film);
+    if (logoId !== null) {
+      if (logo) stopPhotos.pin(logoId, logo);
+      else warn(LOGO_MISSING);
+    }
 
-    output = new Output({ format: new Mp4OutputFormat({ fastStart: 'in-memory' }), target: new BufferTarget() });
+    if (options.file) writable = await abortable(options.file.createWritable(), signal);
+    output = new Output({
+      // A streamed file cannot be rewritten once it is on disk, so room for its index is reserved at the start instead.
+      format: new Mp4OutputFormat({ fastStart: writable ? 'reserve' : 'in-memory' }),
+      target: writable ? new StreamTarget(writable, { chunked: true }) : new BufferTarget(),
+    });
     const videoSource = new CanvasSource(outputCanvas, {
       codec: encoding.codec,
       fullCodecString: encoding.fullCodecString,
@@ -180,13 +184,13 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
       keyFrameInterval: KEY_FRAME_INTERVAL_SECONDS,
       latencyMode: 'quality',
     });
-    output.addVideoTrack(videoSource, { frameRate: fps });
+    output.addVideoTrack(videoSource, { frameRate: fps, maximumPacketCount: Math.ceil(totalFrames * PACKET_COUNT_SLACK) + 16 });
     const audioSource = soundtrack ? new AudioBufferSource({ codec: soundtrack.codec, quality: new Quality({ bitrate: AUDIO_BITRATE }) }) : null;
-    if (audioSource) output.addAudioTrack(audioSource);
+    if (audioSource) output.addAudioTrack(audioSource, { maximumPacketCount: Math.ceil((duration / SHORTEST_AUDIO_PACKET_SECONDS) * PACKET_COUNT_SLACK) + 16 });
     await abortable(output.start(), signal);
 
     const overlay: OverlayContext = {
-      film, timeline, width, height,
+      film, timeline, width, height, dateRange,
       frame: frameAt(film, timeline, viewport, 0),
       scale: overlayScale,
       photos: stopPhotos.bitmaps,
@@ -194,6 +198,8 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
     const frameSeconds = 1 / fps;
     const frameFinishedAt = new Float64Array(ETA_WINDOW_FRAMES);
     let shownStop: number | null = null;
+    /** The hold of the stop on screen: its length decides how many photos get a turn, its start which one is up. */
+    let hold: Segment | undefined;
     let lastProgressAt = 0;
     let lastYieldAt = performance.now();
     for (let index = 0; index < totalFrames; index++) {
@@ -202,7 +208,13 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
       overlay.frame = frame;
       if (frame.activeStop !== shownStop) {
         shownStop = frame.activeStop;
-        await abortable(stopPhotos.show(shownStop === null ? undefined : film.stops[shownStop]), signal);
+        const stopIndex = shownStop;
+        hold = stopIndex === null ? undefined : timeline.segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === stopIndex);
+        await abortable(stopPhotos.show(hold && stopIndex !== null ? film.stops[stopIndex] : undefined, hold ? hold.end - hold.start : 0), signal);
+      }
+      if (hold) {
+        const sharpening = stopPhotos.focus(time - hold.start);
+        if (sharpening) await abortable(sharpening, signal);
       }
       scene.applyFrame(frame);
       await abortable(scene.renderedIdle(), signal);
@@ -242,17 +254,28 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
     }
     report('finalizing', totalFrames, null);
     await abortable(output.finalize(), signal);
-    const buffer = output.target.buffer;
-    if (!buffer) throw new Error('MP4 output is empty');
+    let result: Blob;
+    if (options.file) {
+      result = await options.file.getFile();
+    } else {
+      const buffer = output.target instanceof BufferTarget ? output.target.buffer : null;
+      if (!buffer) throw new Error('MP4 output is empty');
+      result = new Blob([buffer], { type: 'video/mp4' });
+    }
     report('done', totalFrames, 0);
-    return new Blob([buffer], { type: 'video/mp4' });
+    return result;
   } catch (error) {
     if (output && output.state !== 'finalized') await output.cancel();
+    if (options.file) {
+      // Cancelling leaves the stream closed by the muxer or still open here; either way no half-written file stays behind.
+      await writable?.abort().catch(() => undefined);
+      if ('remove' in options.file && typeof options.file.remove === 'function') await Promise.resolve(options.file.remove()).catch(() => undefined);
+    }
     throw error;
   } finally {
     stopPhotos.clear();
     if (scene) scene.destroy();
-    else if (scenePromise) scenePromise.then((lateScene) => lateScene.destroy(), () => undefined);
+    else if (scenePromise) destroyWhenStarted(scenePromise);
     container.remove();
   }
 }

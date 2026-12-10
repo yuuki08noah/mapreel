@@ -1,9 +1,20 @@
 // OWNER: render agent. Canvas-2D overlay drawn on top of the map, identical in preview and export.
-import type { Film, FontId, Stop } from '../core/types';
+import type { Corner, Film, FilmSettings, FontId, Stop } from '../core/types';
 import type { FrameState, Segment, Timeline } from '../core/timeline';
+import { attributionFor } from '../map/attribution';
 import { createBuffer, type BufferCanvas, type Context2D } from './canvasBuffer';
+import { createBoldCache, drawBoldIntro, drawBoldOutro, resetBoldCache, type BoldCache } from './cardBold';
+import { drawPostcard, type CardKind, type PostcardCache } from './cardPostcard';
+import { cornerAcross, cornerPlan, isLeftCorner, isTopCorner } from './corners';
+import type { DateRange } from './dateRange';
 import { FLAG_FONT_FAMILY, OVERLAY_LABELS, currentFontEpoch, overlayFont } from './fonts';
 import { distanceDecimals, formatDistance, formatQuantizedDistance, metersToUnits, quantizeDistance } from './format';
+import {
+  CARD_MARGIN, DIVIDER, EDGE_MARGIN, INK, INK_MUTED, INK_SOFT, INVISIBLE, PANEL,
+  clamp01, dodgeLogo, easeOutCubic, ellipsize, fitText, isLandscape, recapFigures, recapSource, sameRecap, widestLine,
+  type LogoZone, type RecapFigure, type RecapSource,
+} from './overlayKit';
+import { photoSlotAt, photoSlotCount } from './photoSlots';
 
 export { drawTiltShift } from './tiltShift';
 
@@ -16,25 +27,23 @@ export interface OverlayContext {
   height: number;
   /** device pixels per CSS pixel of the design grid (export: width / viewport css width). */
   scale: number;
-  /** Decoded photo thumbnails by id (already loaded; drawing must not await). */
+  /** Decoded photo thumbnails by id (already loaded; drawing must not await). The logo is looked up here under `settings.logoId`. */
   photos: Map<string, ImageBitmap>;
+  /** First and last capture time of the film's photos; the postcard card prints the range when given. */
+  dateRange?: DateRange | null;
+  /** Draws the intro/outro card alone, without stats, caption, photos, logo or map credit (design thumbnails). */
+  cardsOnly?: boolean;
 }
 
 // All lengths below are CSS pixels of the canonical viewport (short side 540); multiply by `scale` to draw.
-const INK = '#ffffff';
-const INK_SOFT = 'rgba(255, 255, 255, 0.84)';
-const INK_MUTED = 'rgba(255, 255, 255, 0.66)';
-const PANEL = 'rgba(13, 16, 24, 0.8)';
-const DIVIDER = 'rgba(255, 255, 255, 0.2)';
-const EDGE_MARGIN = 24;
-const CARD_MARGIN = 48;
-const INVISIBLE = 0.004;
-
 const TITLE_SIZES = [56, 48, 40, 34, 28];
 const MAX_TITLE_LINES = 3;
 const SUBTITLE_SIZE = 19;
 const RULE_WIDTH = 40;
 const RULE_HEIGHT = 3;
+
+/** Space kept between two elements sharing an edge or a corner. */
+const CORNER_GAP = 12;
 
 const CAPTION_ENTER_SECONDS = 0.5;
 const CAPTION_EXIT_SECONDS = 0.6;
@@ -44,10 +53,13 @@ const CAPTION_NOTE_SIZE = 13.5;
 const CAPTION_FLAG_SIZE = 22;
 const CAPTION_PADDING_X = 16;
 const CAPTION_GAP = 10;
+const CAPTION_HEIGHT = 46;
+const CAPTION_HEIGHT_WITH_NOTE = 64;
 
 const STATS_VALUE_SIZE = 24;
 const STATS_SMALL_SIZE = 12;
 const STATS_PADDING_X = 14;
+const STATS_PANEL_HEIGHT = 62;
 
 const PHOTO_ENTER_SECONDS = 0.45;
 const PHOTO_EXIT_SECONDS = 0.3;
@@ -67,6 +79,16 @@ const OUTRO_TITLE_SIZE = 20;
 const OUTRO_COLUMN_GAP = 44;
 const OUTRO_MIN_COLUMN_WIDTH = 60;
 
+const LOGO_SHADOW_BLUR = 6;
+const LOGO_SHADOW_OFFSET = 2;
+const LOGO_MIN_SIZE = 0.03;
+const LOGO_MAX_SIZE = 0.5;
+
+const ATTRIBUTION_SIZE = 9.5;
+/** Baseline distance from the frame edge: the credit sits in the margin band outside the corner panels. */
+const ATTRIBUTION_EDGE = 8.5;
+const ATTRIBUTION_HALO = 2.2;
+
 interface TabularFont {
   font: string;
   /** Advance per ASCII code with every digit widened to the widest one, so changing numbers never shift. */
@@ -82,6 +104,8 @@ interface IntroLayout {
   titleLines: string[];
   subtitleFont: string;
   subtitleText: string;
+  /** Extent of the centred block, for keeping it clear of the logo. */
+  blockWidth: number;
   blockHeight: number;
 }
 
@@ -96,6 +120,7 @@ interface CaptionLayout {
   nameText: string;
   noteFont: string;
   noteText: string;
+  width: number;
   height: number;
   textX: number;
   /** Rounded panel with its top-left corner at the origin. */
@@ -106,6 +131,7 @@ interface StatsLayout {
   totalDistance: number;
   units: Film['settings']['units'];
   stopCount: number;
+  corner: Corner;
   decimals: 0 | 1;
   value: TabularFont;
   counter: TabularFont;
@@ -119,10 +145,7 @@ interface StatsLayout {
   valueBaseline: number;
 }
 
-interface OutroColumn {
-  value: string;
-  suffix: string;
-  label: string;
+interface OutroColumn extends RecapFigure {
   /** Left edge of the value, of its suffix and of the divider before the column, and the column centre; relative to the row's left edge. */
   valueX: number;
   suffixX: number;
@@ -131,11 +154,7 @@ interface OutroColumn {
 }
 
 interface OutroLayout {
-  title: string;
-  totalDistance: number;
-  units: Film['settings']['units'];
-  stopCount: number;
-  countryCount: number;
+  source: RecapSource;
   titleFont: string;
   titleText: string;
   valueFont: string;
@@ -145,6 +164,7 @@ interface OutroLayout {
   columns: OutroColumn[];
   rowWidth: number;
   rowHeight: number;
+  blockWidth: number;
   blockHeight: number;
 }
 
@@ -154,6 +174,26 @@ interface PhotoShadow {
   canvas: BufferCanvas;
   /** Device pixels the sprite extends past every card edge. */
   spread: number;
+}
+
+/** The logo scaled to its drawn size with its shadow, so each frame is one blit instead of a blur. */
+interface LogoSprite {
+  bitmap: ImageBitmap;
+  size: number;
+  canvas: BufferCanvas;
+  /** Device pixels of the drawn logo, and of shadow room around it. */
+  width: number;
+  height: number;
+  spread: number;
+}
+
+interface AttributionSprite {
+  text: string;
+  canvas: BufferCanvas;
+  textWidth: number;
+  /** Device pixels from the sprite's left edge to the text, and from its top to the baseline. */
+  pad: number;
+  baseline: number;
 }
 
 interface OverlayCache {
@@ -170,6 +210,13 @@ interface OverlayCache {
   caption: CaptionLayout | null;
   stats: StatsLayout | null;
   outro: OutroLayout | null;
+  bold: BoldCache;
+  postcard: PostcardCache;
+  logo: LogoSprite | null;
+  /** Rewritten every frame a card is drawn; kept here so that costs no allocation. */
+  logoZone: LogoZone;
+  attribution: AttributionSprite | null;
+  attributionSettings: FilmSettings | null;
   distanceQuantized: number;
   distanceText: string;
   counterReached: number;
@@ -186,6 +233,9 @@ function cacheFor(ctx: Context2D, o: OverlayContext): OverlayCache {
       width: 0, height: 0, scale: 0, font: o.film.settings.font, fontEpoch: -1,
       timeline: null, segmentIndex: 0,
       scrim: null, photoShadow: null, intro: null, caption: null, stats: null, outro: null,
+      bold: createBoldCache(), postcard: { sprite: null },
+      logoZone: { active: false, left: false, top: false, width: 0, height: 0 },
+      logo: null, attribution: null, attributionSettings: null,
       distanceQuantized: -1, distanceText: '', counterReached: -1, counterTotal: -1, counterText: '',
     };
     caches.set(ctx, cache);
@@ -204,17 +254,13 @@ function cacheFor(ctx: Context2D, o: OverlayContext): OverlayCache {
     cache.caption = null;
     cache.stats = null;
     cache.outro = null;
+    resetBoldCache(cache.bold);
+    cache.postcard.sprite = null;
+    cache.logo = null;
+    cache.attribution = null;
+    cache.attributionSettings = null;
   }
   return cache;
-}
-
-function clamp01(value: number): number {
-  return value < 0 ? 0 : value > 1 ? 1 : value;
-}
-
-function easeOutCubic(progress: number): number {
-  const remaining = 1 - progress;
-  return 1 - remaining * remaining * remaining;
 }
 
 /** Playback visits segments in order, so the search resumes from the previous frame's segment. */
@@ -227,45 +273,6 @@ function locateSegment(cache: OverlayCache, timeline: Timeline, time: number): n
   cache.timeline = timeline;
   cache.segmentIndex = index;
   return index;
-}
-
-function ellipsize(ctx: Context2D, text: string, maxWidth: number): string {
-  if (ctx.measureText(text).width <= maxWidth) return text;
-  const characters = Array.from(text);
-  let keep = 0;
-  let upper = characters.length;
-  while (keep < upper) {
-    const middle = (keep + upper + 1) >> 1;
-    if (ctx.measureText(`${characters.slice(0, middle).join('')}…`).width <= maxWidth) keep = middle;
-    else upper = middle - 1;
-  }
-  return `${characters.slice(0, keep).join('').trimEnd()}…`;
-}
-
-function wrapText(ctx: Context2D, text: string, maxWidth: number): { lines: string[]; brokeWord: boolean } {
-  const lines: string[] = [];
-  let brokeWord = false;
-  let line = '';
-  for (const word of text.trim().split(/\s+/)) {
-    const candidate = line ? `${line} ${word}` : word;
-    if (ctx.measureText(candidate).width <= maxWidth) {
-      line = candidate;
-      continue;
-    }
-    if (line) lines.push(line);
-    line = word;
-    while (ctx.measureText(line).width > maxWidth) {
-      const characters = Array.from(line);
-      if (characters.length <= 1) break;
-      brokeWord = true;
-      let count = characters.length - 1;
-      while (count > 1 && ctx.measureText(characters.slice(0, count).join('')).width > maxWidth) count--;
-      lines.push(characters.slice(0, count).join(''));
-      line = characters.slice(count).join('');
-    }
-  }
-  if (line) lines.push(line);
-  return { lines, brokeWord };
 }
 
 function measureTabular(ctx: Context2D, font: string): TabularFont {
@@ -325,18 +332,6 @@ function flagEmoji(countryCode: string): string {
   return String.fromCodePoint(0x1f1e6 + first, 0x1f1e6 + second);
 }
 
-function countCountries(stops: Stop[]): number {
-  let count = 0;
-  for (let index = 0; index < stops.length; index++) {
-    const code = stops[index].countryCode;
-    if (!code) continue;
-    let seenBefore = false;
-    for (let earlier = 0; earlier < index && !seenBefore; earlier++) seenBefore = stops[earlier].countryCode === code;
-    if (!seenBefore) count++;
-  }
-  return count;
-}
-
 /** Dark wash behind the title and recap cards, densest at the centre where the text sits. */
 function scrimGradient(ctx: Context2D, cache: OverlayCache): CanvasGradient {
   if (cache.scrim) return cache.scrim;
@@ -358,37 +353,27 @@ function introLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext): In
 
   const { scale } = o;
   const maxWidth = o.width - CARD_MARGIN * 2 * scale;
-  let titleFont = '';
-  let titleSize = 0;
-  let titleLetterSpacing = '0px';
-  let titleLines: string[] = [];
-  for (let attempt = 0; attempt < TITLE_SIZES.length && title; attempt++) {
-    titleSize = TITLE_SIZES[attempt] * scale;
-    titleFont = overlayFont(settings.font, 700, titleSize);
-    titleLetterSpacing = `${(-0.015 * titleSize).toFixed(2)}px`;
-    ctx.font = titleFont;
-    ctx.letterSpacing = titleLetterSpacing;
-    const wrapped = wrapText(ctx, title, maxWidth);
-    titleLines = wrapped.lines;
-    if (titleLines.length <= MAX_TITLE_LINES && !wrapped.brokeWord) break;
-  }
-  if (titleLines.length > MAX_TITLE_LINES) {
-    titleLines.length = MAX_TITLE_LINES;
-    titleLines[MAX_TITLE_LINES - 1] = ellipsize(ctx, `${titleLines[MAX_TITLE_LINES - 1]}…`, maxWidth);
-  }
+  const fitted = fitText(ctx, title, maxWidth, MAX_TITLE_LINES, TITLE_SIZES, scale, -0.015, (size) => overlayFont(settings.font, 700, size));
+  ctx.font = fitted.font;
+  ctx.letterSpacing = fitted.letterSpacing;
+  let blockWidth = widestLine(ctx, fitted.lines);
   ctx.letterSpacing = '0px';
 
   const subtitleFont = overlayFont(settings.font, 500, SUBTITLE_SIZE * scale);
   ctx.font = subtitleFont;
   const subtitleText = subtitle ? ellipsize(ctx, subtitle, maxWidth) : '';
-  const blockHeight = titleLines.length * titleSize * 1.14
+  if (subtitleText) blockWidth = Math.max(blockWidth, ctx.measureText(subtitleText).width);
+  const blockHeight = fitted.lines.length * fitted.size * 1.14
     + (subtitleText ? (18 + RULE_HEIGHT + 16 + SUBTITLE_SIZE) * scale : 0);
 
-  cache.intro = { title, subtitle, titleFont, titleSize, titleLetterSpacing, titleLines, subtitleFont, subtitleText, blockHeight };
+  cache.intro = {
+    title, subtitle, titleFont: fitted.font, titleSize: fitted.size, titleLetterSpacing: fitted.letterSpacing, titleLines: fitted.lines,
+    subtitleFont, subtitleText, blockWidth, blockHeight,
+  };
   return cache.intro;
 }
 
-function drawIntro(ctx: Context2D, cache: OverlayCache, o: OverlayContext): void {
+function drawIntro(ctx: Context2D, cache: OverlayCache, o: OverlayContext, logoZone: LogoZone): void {
   const layout = introLayout(ctx, cache, o);
   const { scale, width } = o;
   const opacity = o.frame.intro;
@@ -397,7 +382,9 @@ function drawIntro(ctx: Context2D, cache: OverlayCache, o: OverlayContext): void
   ctx.fillRect(0, 0, width, o.height);
 
   const centerX = width / 2;
-  let y = (o.height - layout.blockHeight) / 2 + (1 - opacity) * 10 * scale;
+  const top = (o.height - layout.blockHeight) / 2;
+  let y = top + dodgeLogo(o, logoZone, centerX - layout.blockWidth / 2, centerX + layout.blockWidth / 2, top, top + layout.blockHeight)
+    + (1 - opacity) * 10 * scale;
   ctx.textAlign = 'center';
   ctx.fillStyle = INK;
   ctx.font = layout.titleFont;
@@ -418,12 +405,12 @@ function drawIntro(ctx: Context2D, cache: OverlayCache, o: OverlayContext): void
   ctx.fillText(layout.subtitleText, centerX, y + SUBTITLE_SIZE * 0.82 * scale);
 }
 
-function statsLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext): StatsLayout {
+function statsLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext, corner: Corner): StatsLayout {
   const { units, font } = o.film.settings;
   const totalDistance = o.timeline.totalDistance;
   const stopCount = o.film.stops.length;
   const cached = cache.stats;
-  if (cached && cached.totalDistance === totalDistance && cached.units === units && cached.stopCount === stopCount) return cached;
+  if (cached && cached.totalDistance === totalDistance && cached.units === units && cached.stopCount === stopCount && cached.corner === corner) return cached;
 
   const { scale } = o;
   const totalInUnits = metersToUnits(totalDistance, units);
@@ -440,15 +427,15 @@ function statsLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext): St
   const valueRowWidth = valueWidth + 5 * scale + unitWidth;
   const counterRowWidth = labelWidth + 6 * scale + counterWidth;
   const panelWidth = Math.ceil(Math.max(valueRowWidth, counterRowWidth) + STATS_PADDING_X * 2 * scale);
-  const panelHeight = Math.round(62 * scale);
-  const left = o.width - EDGE_MARGIN * scale - panelWidth;
-  const top = o.height - EDGE_MARGIN * scale - panelHeight;
+  const panelHeight = Math.round(STATS_PANEL_HEIGHT * scale);
+  const left = isLeftCorner(corner) ? EDGE_MARGIN * scale : o.width - EDGE_MARGIN * scale - panelWidth;
+  const top = isTopCorner(corner) ? EDGE_MARGIN * scale : o.height - EDGE_MARGIN * scale - panelHeight;
   const panel = new Path2D();
   panel.roundRect(left, top, panelWidth, panelHeight, 16 * scale);
   const textRight = left + panelWidth - STATS_PADDING_X * scale;
 
   cache.stats = {
-    totalDistance, units, stopCount, decimals, value, counter, smallFont, panel, panelWidth, textRight,
+    totalDistance, units, stopCount, corner, decimals, value, counter, smallFont, panel, panelWidth, textRight,
     valueRight: textRight - unitWidth - 5 * scale,
     labelRight: textRight - counterWidth - 6 * scale,
     counterBaseline: top + 22 * scale,
@@ -512,18 +499,19 @@ function captionLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext, s
   const noteText = note ? ellipsize(ctx, note, maxTextWidth) : '';
   if (noteText) textWidth = Math.max(textWidth, ctx.measureText(noteText).width);
 
-  const height = Math.round((noteText ? 64 : 46) * scale);
+  const width = Math.ceil(CAPTION_PADDING_X * 2 * scale + flagSpace + textWidth);
+  const height = Math.round((noteText ? CAPTION_HEIGHT_WITH_NOTE : CAPTION_HEIGHT) * scale);
   const panel = new Path2D();
-  panel.roundRect(0, 0, Math.ceil(CAPTION_PADDING_X * 2 * scale + flagSpace + textWidth), height, Math.min(height / 2, 22 * scale));
+  panel.roundRect(0, 0, width, height, Math.min(height / 2, 22 * scale));
 
   cache.caption = {
-    name, note, countryCode, maxWidth, flag, flagFont, nameFont, nameText, noteFont, noteText, height, panel,
+    name, note, countryCode, maxWidth, flag, flagFont, nameFont, nameText, noteFont, noteText, width, height, panel,
     textX: CAPTION_PADDING_X * scale + flagSpace,
   };
   return cache.caption;
 }
 
-function drawCaption(ctx: Context2D, cache: OverlayCache, o: OverlayContext, segmentIndex: number, maxWidth: number, visibility: number): void {
+function drawCaption(ctx: Context2D, cache: OverlayCache, o: OverlayContext, segmentIndex: number, maxWidth: number, visibility: number, corner: Corner): void {
   const { frame, scale } = o;
   const segments = o.timeline.segments;
   const segment: Segment | undefined = segments[segmentIndex];
@@ -548,8 +536,10 @@ function drawCaption(ctx: Context2D, cache: OverlayCache, o: OverlayContext, seg
   if (opacity < INVISIBLE) return;
 
   const layout = captionLayout(ctx, cache, o, stop, maxWidth);
-  const x = EDGE_MARGIN * scale - (1 - eased) * CAPTION_SLIDE * scale;
-  const y = o.height - EDGE_MARGIN * scale - layout.height;
+  // The panel slides in from the frame edge of its own corner.
+  const slide = (1 - eased) * CAPTION_SLIDE * scale;
+  const x = isLeftCorner(corner) ? EDGE_MARGIN * scale - slide : o.width - EDGE_MARGIN * scale - layout.width + slide;
+  const y = isTopCorner(corner) ? EDGE_MARGIN * scale : o.height - EDGE_MARGIN * scale - layout.height;
   ctx.globalAlpha = opacity;
   ctx.translate(x, y);
   ctx.fillStyle = PANEL;
@@ -574,7 +564,7 @@ function drawCaption(ctx: Context2D, cache: OverlayCache, o: OverlayContext, seg
 }
 
 function photoBox(width: number, height: number): typeof PHOTO_BOX_LANDSCAPE {
-  return width > height * 1.2 ? PHOTO_BOX_LANDSCAPE : PHOTO_BOX_STACKED;
+  return isLandscape(width, height) ? PHOTO_BOX_LANDSCAPE : PHOTO_BOX_STACKED;
 }
 
 /** Largest device-pixel size a photo is drawn at, so callers can decode photos at exactly the needed resolution. */
@@ -605,7 +595,8 @@ function photoShadow(cache: OverlayCache, cardWidth: number, cardHeight: number,
   return cache.photoShadow;
 }
 
-function drawPhotoCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, segment: Segment | undefined, visibility: number): void {
+/** `clearTop` and `clearBottom` are device pixels at each edge the card must stay out of (corner elements live there). */
+function drawPhotoCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, segment: Segment | undefined, visibility: number, clearTop: number, clearBottom: number): void {
   const { frame, photos, scale } = o;
   if (frame.activeStop === null || photos.size === 0) return;
   const stop: Stop | undefined = o.film.stops[frame.activeStop];
@@ -615,14 +606,16 @@ function drawPhotoCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, s
   for (let index = 0; index < photoIds.length; index++) if (photos.has(photoIds[index])) availableCount++;
   if (availableCount === 0) return;
 
-  // The hold is split into one equal slot per photo; each photo enters and leaves inside its own slot.
+  // The hold is split into equal turns, one per photo that fits; each photo enters and leaves inside its own turn.
   let slot = 0;
   let entered = 1;
   let remaining = 1;
   if (segment && segment.kind === 'hold' && segment.stopIndex === frame.activeStop && segment.end > segment.start) {
-    const slotSeconds = (segment.end - segment.start) / availableCount;
+    const holdSeconds = segment.end - segment.start;
+    const slotCount = photoSlotCount(holdSeconds, availableCount);
+    const slotSeconds = holdSeconds / slotCount;
     const elapsed = frame.t - segment.start;
-    slot = Math.min(availableCount - 1, Math.max(0, Math.floor(elapsed / slotSeconds)));
+    slot = photoSlotAt(elapsed, holdSeconds, slotCount);
     const slotElapsed = elapsed - slot * slotSeconds;
     entered = clamp01(slotElapsed / Math.min(PHOTO_ENTER_SECONDS, slotSeconds * 0.35));
     remaining = clamp01((slotSeconds - slotElapsed) / Math.min(PHOTO_EXIT_SECONDS, slotSeconds * 0.25));
@@ -643,7 +636,10 @@ function drawPhotoCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, s
 
   const box = photoBox(o.width, o.height);
   const border = PHOTO_BORDER * scale;
-  const fit = Math.min((o.width * box.width - border * 2) / bitmap.width, (o.height * box.height - border * 2) / bitmap.height);
+  const boxTop = Math.max(o.height * (box.centerY - box.height / 2), clearTop);
+  const boxBottom = Math.min(o.height * (box.centerY + box.height / 2), o.height - clearBottom);
+  if (boxBottom - boxTop <= border * 4) return;
+  const fit = Math.min((o.width * box.width - border * 2) / bitmap.width, (boxBottom - boxTop - border * 2) / bitmap.height);
   const imageWidth = bitmap.width * fit;
   const imageHeight = bitmap.height * fit;
   const cardWidth = imageWidth + border * 2;
@@ -654,7 +650,7 @@ function drawPhotoCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, s
 
   ctx.save();
   ctx.globalAlpha = opacity;
-  ctx.translate(o.width * box.centerX, o.height * box.centerY);
+  ctx.translate(o.width * box.centerX, (boxTop + boxBottom) / 2);
   ctx.rotate(((tiltDegrees - (1 - eased) * 3) * Math.PI) / 180);
   ctx.scale(zoom, zoom);
   ctx.drawImage(
@@ -672,25 +668,14 @@ function drawPhotoCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, s
 }
 
 function outroLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext): OutroLayout {
-  const settings = o.film.settings;
-  const { units, font } = settings;
-  const title = settings.title || o.film.name;
-  const totalDistance = o.timeline.totalDistance;
-  const stopCount = o.film.stops.length;
-  const countryCount = countCountries(o.film.stops);
   const cached = cache.outro;
-  if (cached && cached.title === title && cached.totalDistance === totalDistance && cached.units === units
-    && cached.stopCount === stopCount && cached.countryCount === countryCount) return cached;
+  if (cached && sameRecap(cached.source, o)) return cached;
 
   const { scale } = o;
-  const totalInUnits = metersToUnits(totalDistance, units);
-  const distanceText = formatDistance(totalInUnits, distanceDecimals(totalInUnits));
+  const font = o.film.settings.font;
+  const source = recapSource(o);
   const maxWidth = o.width - CARD_MARGIN * 2 * scale;
-  const columns: OutroColumn[] = [
-    { value: distanceText, suffix: units, label: OVERLAY_LABELS.distance, valueX: 0, suffixX: 0, dividerX: 0, centerX: 0 },
-    { value: String(stopCount), suffix: '', label: OVERLAY_LABELS.stops, valueX: 0, suffixX: 0, dividerX: 0, centerX: 0 },
-  ];
-  if (countryCount > 0) columns.push({ value: String(countryCount), suffix: '', label: OVERLAY_LABELS.countries, valueX: 0, suffixX: 0, dividerX: 0, centerX: 0 });
+  const columns: OutroColumn[] = recapFigures(o).map((figure) => ({ ...figure, valueX: 0, suffixX: 0, dividerX: 0, centerX: 0 }));
 
   const labelFont = overlayFont(font, 500, OUTRO_LABEL_SIZE * scale);
   const gap = OUTRO_COLUMN_GAP * scale;
@@ -723,18 +708,16 @@ function outroLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext): Ou
 
   const titleFont = overlayFont(font, 600, OUTRO_TITLE_SIZE * scale);
   ctx.font = titleFont;
-  const titleText = title ? ellipsize(ctx, title, maxWidth) : '';
+  const titleText = source.title ? ellipsize(ctx, source.title, maxWidth) : '';
+  const blockWidth = Math.max(rowWidth, titleText ? ctx.measureText(titleText).width : 0);
   const rowHeight = valueSize + (12 + OUTRO_LABEL_SIZE) * scale;
   const blockHeight = (titleText ? (OUTRO_TITLE_SIZE + 16 + RULE_HEIGHT + 26) * scale : 0) + rowHeight;
 
-  cache.outro = {
-    title, totalDistance, units, stopCount, countryCount,
-    titleFont, titleText, valueFont, valueSize, suffixFont, labelFont, columns, rowWidth, rowHeight, blockHeight,
-  };
+  cache.outro = { source, titleFont, titleText, valueFont, valueSize, suffixFont, labelFont, columns, rowWidth, rowHeight, blockWidth, blockHeight };
   return cache.outro;
 }
 
-function drawOutro(ctx: Context2D, cache: OverlayCache, o: OverlayContext): void {
+function drawOutro(ctx: Context2D, cache: OverlayCache, o: OverlayContext, logoZone: LogoZone): void {
   const layout = outroLayout(ctx, cache, o);
   const { scale, width } = o;
   const opacity = o.frame.outro;
@@ -743,7 +726,9 @@ function drawOutro(ctx: Context2D, cache: OverlayCache, o: OverlayContext): void
   ctx.fillRect(0, 0, width, o.height);
 
   const centerX = width / 2;
-  let y = (o.height - layout.blockHeight) / 2 + (1 - opacity) * 10 * scale;
+  const top = (o.height - layout.blockHeight) / 2;
+  let y = top + dodgeLogo(o, logoZone, centerX - layout.blockWidth / 2, centerX + layout.blockWidth / 2, top, top + layout.blockHeight)
+    + (1 - opacity) * 10 * scale;
   if (layout.titleText) {
     ctx.textAlign = 'center';
     ctx.font = layout.titleFont;
@@ -781,27 +766,157 @@ function drawOutro(ctx: Context2D, cache: OverlayCache, o: OverlayContext): void
   }
 }
 
-/** Draws title card, stop caption + flag, stats (distance), photo card, outro recap. */
+function drawCard(ctx: Context2D, cache: OverlayCache, o: OverlayContext, kind: CardKind, logoZone: LogoZone): void {
+  switch (o.film.settings.cardDesign) {
+    case 'bold':
+      if (kind === 'intro') drawBoldIntro(ctx, cache.bold, o, logoZone);
+      else drawBoldOutro(ctx, cache.bold, o, logoZone);
+      break;
+    case 'postcard':
+      drawPostcard(ctx, cache.postcard, o, kind, logoZone);
+      break;
+    default:
+      if (kind === 'intro') drawIntro(ctx, cache, o, logoZone);
+      else drawOutro(ctx, cache, o, logoZone);
+  }
+}
+
+function logoSprite(cache: OverlayCache, o: OverlayContext, bitmap: ImageBitmap): LogoSprite {
+  const size = o.film.settings.logoSize;
+  const cached = cache.logo;
+  if (cached && cached.bitmap === bitmap && cached.size === size) return cached;
+
+  // `logoSize` is the width of a landscape logo; a tall one is fitted into the same square instead of towering.
+  const box = Math.min(LOGO_MAX_SIZE, Math.max(LOGO_MIN_SIZE, size)) * Math.min(o.width, o.height);
+  const fit = box / Math.max(bitmap.width, bitmap.height);
+  const width = Math.max(1, Math.round(bitmap.width * fit));
+  const height = Math.max(1, Math.round(bitmap.height * fit));
+  const spread = Math.ceil((LOGO_SHADOW_BLUR * 2 + LOGO_SHADOW_OFFSET) * o.scale);
+  const { canvas, context } = createBuffer(width + spread * 2, height + spread * 2);
+  context.imageSmoothingQuality = 'high';
+  context.shadowColor = 'rgba(0, 0, 0, 0.3)';
+  context.shadowBlur = LOGO_SHADOW_BLUR * o.scale;
+  context.shadowOffsetY = LOGO_SHADOW_OFFSET * o.scale;
+  context.drawImage(bitmap, spread, spread, width, height);
+  cache.logo = { bitmap, size, canvas, width, height, spread };
+  return cache.logo;
+}
+
+/** `stackOffset` moves the logo along its edge past the stats panel when both were asked into one corner. */
+function drawLogo(ctx: Context2D, o: OverlayContext, sprite: LogoSprite, corner: Corner, stackOffset: number): void {
+  const margin = EDGE_MARGIN * o.scale;
+  const x = isLeftCorner(corner) ? margin : o.width - margin - sprite.width;
+  const y = isTopCorner(corner) ? margin + stackOffset : o.height - margin - stackOffset - sprite.height;
+  ctx.globalAlpha = 1;
+  ctx.drawImage(sprite.canvas, Math.round(x) - sprite.spread, Math.round(y) - sprite.spread);
+}
+
+/** The map credit as a sprite: its dark halo keeps it readable on any basemap without restroking text each frame. */
+function attributionSprite(ctx: Context2D, cache: OverlayCache, o: OverlayContext): AttributionSprite {
+  const settings = o.film.settings;
+  const cached = cache.attribution;
+  if (cached && cache.attributionSettings === settings) return cached;
+  cache.attributionSettings = settings;
+  const text = attributionFor(settings);
+  if (cached && cached.text === text) return cached;
+
+  const { scale } = o;
+  const fontSize = ATTRIBUTION_SIZE * scale;
+  const font = overlayFont(settings.font, 500, fontSize);
+  ctx.font = font;
+  const shown = ellipsize(ctx, text, o.width - EDGE_MARGIN * 2 * scale);
+  const textWidth = Math.ceil(ctx.measureText(shown).width);
+  const pad = Math.ceil(ATTRIBUTION_HALO * scale) + 1;
+  const baseline = pad + Math.ceil(fontSize);
+  const { canvas, context } = createBuffer(textWidth + pad * 2, baseline + Math.ceil(fontSize * 0.4) + pad);
+  context.font = font;
+  context.textBaseline = 'alphabetic';
+  context.lineJoin = 'round';
+  context.lineWidth = ATTRIBUTION_HALO * scale;
+  context.strokeStyle = 'rgba(8, 10, 16, 0.5)';
+  context.strokeText(shown, pad, baseline);
+  context.fillStyle = 'rgba(255, 255, 255, 0.84)';
+  context.fillText(shown, pad, baseline);
+  cache.attribution = { text, canvas, textWidth, pad, baseline };
+  return cache.attribution;
+}
+
+function drawAttribution(ctx: Context2D, cache: OverlayCache, o: OverlayContext, corner: Corner): void {
+  const sprite = attributionSprite(ctx, cache, o);
+  const { scale } = o;
+  const x = isLeftCorner(corner) ? EDGE_MARGIN * scale : o.width - EDGE_MARGIN * scale - sprite.textWidth;
+  const baseline = isTopCorner(corner) ? (ATTRIBUTION_EDGE + ATTRIBUTION_SIZE * 0.72) * scale : o.height - ATTRIBUTION_EDGE * scale;
+  ctx.globalAlpha = 1;
+  ctx.drawImage(sprite.canvas, Math.round(x) - sprite.pad, Math.round(baseline) - sprite.baseline);
+}
+
+/**
+ * Device pixels the corner elements take at the top (or bottom) edge above the columns the photo card stands in,
+ * including the gap to keep; 0 when that edge is free there.
+ */
+function occupiedEdge(o: OverlayContext, top: boolean, statsCorner: Corner | null, logoCorner: Corner | null, logoExtent: number, captionCorner: Corner): number {
+  const { scale } = o;
+  // In a wide frame the card stands on the right; otherwise it is centred under both corners.
+  const everyColumn = !isLandscape(o.width, o.height);
+  let occupied = 0;
+  if (statsCorner !== null && isTopCorner(statsCorner) === top && (everyColumn || !isLeftCorner(statsCorner))) occupied = STATS_PANEL_HEIGHT * scale;
+  if (logoCorner !== null && isTopCorner(logoCorner) === top && (everyColumn || !isLeftCorner(logoCorner))) occupied = Math.max(occupied, logoExtent);
+  if (isTopCorner(captionCorner) === top && (everyColumn || !isLeftCorner(captionCorner))) occupied = Math.max(occupied, CAPTION_HEIGHT_WITH_NOTE * scale);
+  return occupied > 0 ? occupied + (EDGE_MARGIN + CORNER_GAP) * scale : 0;
+}
+
+/** Draws title card, stop caption + flag, stats (distance), photo card, outro recap, logo watermark and map credit. */
 export function drawOverlay(ctx: Context2D, o: OverlayContext): void {
   const { frame, scale } = o;
+  const settings = o.film.settings;
   const cache = cacheFor(ctx, o);
   const segmentIndex = locateSegment(cache, o.timeline, frame.t);
   // Stop-level elements step aside while a full-frame card is up.
   const visibility = (1 - frame.intro) * (1 - frame.outro);
+  const chrome = !o.cardsOnly;
+
+  const statsCorner = chrome && settings.showStats && o.film.stops.length > 0 ? settings.statsCorner : null;
+  const logoBitmap = chrome && settings.logoId !== null ? o.photos.get(settings.logoId) : undefined;
+  const logo = logoBitmap ? logoSprite(cache, o, logoBitmap) : null;
+  const logoCorner = logo ? settings.logoCorner : null;
+  const plan = cornerPlan(statsCorner, logoCorner);
+  const logoStackOffset = plan.logoStacked ? (STATS_PANEL_HEIGHT + CORNER_GAP) * scale : 0;
 
   ctx.save();
   ctx.textBaseline = 'alphabetic';
-  if (visibility >= INVISIBLE) {
-    drawPhotoCard(ctx, cache, o, o.timeline.segments[segmentIndex], visibility);
+  if (chrome && visibility >= INVISIBLE) {
+    const logoExtent = logo ? logoStackOffset + logo.height : 0;
+    drawPhotoCard(
+      ctx, cache, o, o.timeline.segments[segmentIndex], visibility,
+      occupiedEdge(o, true, statsCorner, logoCorner, logoExtent, plan.caption),
+      occupiedEdge(o, false, statsCorner, logoCorner, logoExtent, plan.caption),
+    );
+    // The caption gives way to whatever sits across from it on the same edge.
     let captionMaxWidth = o.width - EDGE_MARGIN * 2 * scale;
-    if (o.film.settings.showStats && o.film.stops.length > 0) {
-      const stats = statsLayout(ctx, cache, o);
+    const acrossCaption = cornerAcross(plan.caption);
+    if (statsCorner !== null) {
+      const stats = statsLayout(ctx, cache, o, statsCorner);
       drawStats(ctx, cache, o, stats, visibility);
-      captionMaxWidth -= stats.panelWidth + 12 * scale;
+      if (statsCorner === acrossCaption) captionMaxWidth -= stats.panelWidth + CORNER_GAP * scale;
     }
-    drawCaption(ctx, cache, o, segmentIndex, Math.min(captionMaxWidth, o.width * 0.62), visibility);
+    if (logo && logoCorner === acrossCaption && statsCorner !== acrossCaption) captionMaxWidth -= logo.width + CORNER_GAP * scale;
+    drawCaption(ctx, cache, o, segmentIndex, Math.min(captionMaxWidth, o.width * 0.62), visibility, plan.caption);
   }
-  if (frame.intro >= INVISIBLE) drawIntro(ctx, cache, o);
-  if (frame.outro >= INVISIBLE) drawOutro(ctx, cache, o);
+  if (frame.intro >= INVISIBLE || frame.outro >= INVISIBLE) {
+    const zone = cache.logoZone;
+    zone.active = logo !== null && logoCorner !== null;
+    if (logo && logoCorner !== null) {
+      zone.left = isLeftCorner(logoCorner);
+      zone.top = isTopCorner(logoCorner);
+      zone.width = EDGE_MARGIN * scale + logo.width;
+      zone.height = EDGE_MARGIN * scale + logoStackOffset + logo.height;
+    }
+    if (frame.intro >= INVISIBLE) drawCard(ctx, cache, o, 'intro', zone);
+    if (frame.outro >= INVISIBLE) drawCard(ctx, cache, o, 'outro', zone);
+  }
+  if (chrome) {
+    if (logo && logoCorner !== null) drawLogo(ctx, o, logo, logoCorner, logoStackOffset);
+    drawAttribution(ctx, cache, o, plan.attribution);
+  }
   ctx.restore();
 }

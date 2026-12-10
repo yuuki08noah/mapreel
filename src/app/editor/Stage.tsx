@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { canonicalViewport } from '../../core/defaults';
+import { fitBounds, latitudeFromMercator, mercatorY, unwrapLongitude } from '../../core/geo';
 import { buildTimeline, frameAt, overviewFrame, type FrameState, type Timeline } from '../../core/timeline';
-import type { Film, FilmSettings, Leg, Stop, Viewport } from '../../core/types';
+import type { Film, FilmSettings, Leg, LngLat, Stop, Viewport } from '../../core/types';
 import { MapScene } from '../../map/scene';
+import { photoDateRange, type DateRange } from '../../render/dateRange';
 import { loadOverlayFonts } from '../../render/fonts';
 import { drawOverlay, type OverlayContext } from '../../render/overlay';
 import { reverseGeocode } from '../../services/geocode';
 import { photoBitmap } from '../../storage/db';
-import { useEditor } from '../store';
+import { editorSession, useEditor } from '../store';
 import { Button } from '../ui';
+import { DrawBar, DrawingLayer, useLegDrawing } from './drawing';
+import { StopHandles } from './StopHandles';
 import { Transport, type TransportHandle } from './Transport';
 
 /** How often the playhead is published to the store while playing; the loop itself never renders React. */
@@ -18,6 +22,11 @@ const MAX_FRAME_STEP_SECONDS = 0.25;
 const MIN_PIXEL_RATIO = 0.5;
 const MAX_PIXEL_RATIO = 3;
 const PIXEL_RATIO_SETTLE_MS = 250;
+/** Margin around a leg's two stops while it is drawn, as a share of the frame's short side. */
+const DRAWING_MARGIN_SHARE = 0.2;
+const DRAWING_MAX_ZOOM = 15;
+/** Screen pixels at the bottom of the frame that the drawing hint covers; the leg is framed above them. */
+const DRAWING_HINT_BAND = 48;
 
 interface Size {
   width: number;
@@ -40,6 +49,7 @@ interface AppliedState {
   stops: Stop[] | null;
   legs: Leg[] | null;
   previewing: boolean | null;
+  drawingIndex: number | null;
 }
 
 interface LiveState {
@@ -48,6 +58,16 @@ interface LiveState {
   viewport: Viewport;
   scene: MapScene | null;
   scale: number;
+  drawingIndex: number;
+  dateRange: DateRange | null;
+}
+
+/** The editing overview of one version of the route. Repaints that only refresh the overlay reuse it instead of walking every geometry again. */
+interface OverviewCache {
+  stops: Stop[];
+  legs: Leg[];
+  viewport: Viewport;
+  frame: FrameState;
 }
 
 interface OverlaySurface {
@@ -68,22 +88,44 @@ function pixelRatioFor(scale: number): number {
 }
 
 /** True when nothing that moves the overview camera changed (stop positions, routed geometries). */
-function sameShape(stops: Stop[] | null, legs: Leg[] | null, film: Film): boolean {
+function sameShape(stops: Stop[] | null, legs: Leg[] | null, nextStops: Stop[], nextLegs: Leg[]): boolean {
   if (!stops || !legs) return false;
-  if (stops === film.stops && legs === film.legs) return true;
-  if (stops.length !== film.stops.length || legs.length !== film.legs.length) return false;
-  for (let index = 0; index < stops.length; index++) if (stops[index].lngLat !== film.stops[index].lngLat) return false;
-  for (let index = 0; index < legs.length; index++) if (legs[index].geometry !== film.legs[index].geometry) return false;
+  if (stops === nextStops && legs === nextLegs) return true;
+  if (stops.length !== nextStops.length || legs.length !== nextLegs.length) return false;
+  for (let index = 0; index < stops.length; index++) if (stops[index].lngLat !== nextStops[index].lngLat) return false;
+  for (let index = 0; index < legs.length; index++) if (legs[index].geometry !== nextLegs[index].geometry) return false;
   return true;
+}
+
+/** The overview with its camera on one leg: both stops in view with room to draw around them. */
+function legFrame(overview: FrameState, film: Film, legIndex: number, viewport: Viewport, scale: number): FrameState {
+  const from = film.stops[legIndex].lngLat;
+  const to = film.stops[legIndex + 1].lngLat;
+  const toLongitude = unwrapLongitude(to[0], from[0]);
+  // The hint is laid out in screen pixels, so the smaller the stage is shown, the more of the map it covers.
+  const band = Math.min(DRAWING_HINT_BAND / scale, viewport.height / 3);
+  const fitted = fitBounds(
+    [
+      [Math.min(from[0], toLongitude), Math.min(from[1], to[1])],
+      [Math.max(from[0], toLongitude), Math.max(from[1], to[1])],
+    ],
+    { width: viewport.width, height: viewport.height - band },
+    Math.min(viewport.width, viewport.height) * DRAWING_MARGIN_SHARE,
+  );
+  const zoom = Math.min(fitted.zoom, DRAWING_MAX_ZOOM);
+  const centerY = mercatorY(fitted.center[1]) + band / 2 / (512 * 2 ** zoom);
+  return { ...overview, camera: { center: [fitted.center[0], latitudeFromMercator(centerY)], zoom, bearing: 0, pitch: 0 } };
 }
 
 export function Stage() {
   const film = useEditor((state) => state.film);
   const previewing = useEditor((state) => state.previewing);
   const playing = useEditor((state) => state.playing);
+  const drawingLegId = useEditor((state) => state.drawingLegId);
   const filmId = film?.id;
   const aspect = film?.settings.aspect ?? '16:9';
   const viewport = useMemo(() => canonicalViewport(aspect), [aspect]);
+  const drawingIndex = film && drawingLegId ? film.legs.findIndex((leg) => leg.id === drawingLegId) : -1;
 
   const [area, setArea] = useState<Size | null>(null);
   const [scene, setScene] = useState<MapScene | null>(null);
@@ -92,6 +134,16 @@ export function Stage() {
   const [locating, setLocating] = useState(0);
   const fit = useMemo(() => fitViewport(area, viewport), [area, viewport]);
   const measured = area !== null;
+  const drawing = useLegDrawing(scene, film, drawingIndex, viewport);
+
+  /** While a leg is drawn, its old route would lie under the new line: the map gets it folded onto its first stop. */
+  const sceneLegs = useMemo(() => {
+    if (!film || drawingIndex < 0) return film?.legs ?? null;
+    const origin = film.stops[drawingIndex].lngLat;
+    const legs = film.legs.slice();
+    legs[drawingIndex] = { ...legs[drawingIndex], geometry: [origin, origin] };
+    return legs;
+  }, [film?.stops, film?.legs, drawingIndex]);
 
   const timeline = useMemo(() => {
     if (!film) return null;
@@ -104,6 +156,10 @@ export function Stage() {
   }, [film?.stops, film?.legs, film?.settings, viewport]);
   /** A film without stops has title cards at most; there is nothing to play or scrub yet. */
   const playable = film && film.stops.length > 0 ? timeline : null;
+
+  /** Capture dates of the film's photos, which the postcard title card prints; the export derives the same range. */
+  const photos = useEditor((state) => state.photos);
+  const dateRange = useMemo(() => photoDateRange(film?.stops ?? [], (photoId) => photos[photoId]?.takenAt), [film?.stops, photos]);
 
   const areaRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<HTMLDivElement>(null);
@@ -119,15 +175,20 @@ export function Stage() {
   const clickQueue = useRef<Promise<void>>(Promise.resolve());
   const bitmaps = useRef(new Map<string, ImageBitmap>());
   const overlay = useRef<OverlaySurface>({ context: null, args: null, failed: false });
-  const applied = useRef<AppliedState>({ scene: null, settings: null, stops: null, legs: null, previewing: null });
+  const applied = useRef<AppliedState>({ scene: null, settings: null, stops: null, legs: null, previewing: null, drawingIndex: null });
+  const overview = useRef<OverviewCache | null>(null);
+  /** Set when a stop was dragged on the map: the user chose this view, so the route changes that follow must not re-frame it. */
+  const holdCamera = useRef(false);
 
   // Latest render's values for the animation loop and subscriptions, which must not re-subscribe per edit.
-  const live = useRef<LiveState>({ film, timeline, viewport, scene, scale: fit.scale }).current;
+  const live = useRef<LiveState>({ film, timeline, viewport, scene, scale: fit.scale, drawingIndex, dateRange }).current;
   live.film = film;
   live.timeline = timeline;
   live.viewport = viewport;
   live.scene = scene;
   live.scale = fit.scale;
+  live.drawingIndex = drawingIndex;
+  live.dateRange = dateRange;
 
   const reportFailure = useCallback((kind: StageFailure['kind'], error: unknown) => {
     console.error(kind === 'map' ? 'Map scene failed' : 'Preview frame failed', error);
@@ -149,6 +210,7 @@ export function Stage() {
       args.width = canvas.width;
       args.height = canvas.height;
       args.scale = canvas.width / live.viewport.width;
+      args.dateRange = live.dateRange;
       context.setTransform(1, 0, 0, 1, 0, 0);
       context.clearRect(0, 0, canvas.width, canvas.height);
       context.save();
@@ -175,8 +237,13 @@ export function Stage() {
           frame = frameAt(currentFilm, currentTimeline, live.viewport, playhead.current);
           currentScene?.applyFrame(frame);
         } else {
-          frame = overviewFrame(currentFilm, live.viewport);
-          if (moveCamera) currentScene?.applyFrame(frame);
+          let cached = overview.current;
+          if (!cached || cached.stops !== currentFilm.stops || cached.legs !== currentFilm.legs || cached.viewport !== live.viewport) {
+            cached = { stops: currentFilm.stops, legs: currentFilm.legs, viewport: live.viewport, frame: overviewFrame(currentFilm, live.viewport) };
+            overview.current = cached;
+          }
+          frame = cached.frame;
+          if (moveCamera) currentScene?.applyFrame(live.drawingIndex >= 0 ? legFrame(frame, currentFilm, live.drawingIndex, live.viewport, live.scale) : frame);
         }
         paintOverlay(frame);
       } catch (error) {
@@ -200,17 +267,29 @@ export function Stage() {
     useEditor.setState({ time });
   }, []);
 
+  const selectStop = useCallback((index: number) => {
+    const state = useEditor.getState();
+    if (state.drawingLegId) return;
+    state.select({ kind: 'stop', index });
+    state.setTab('route');
+  }, []);
+
+  const moveStop = useCallback((index: number, lngLat: LngLat) => {
+    holdCamera.current = true;
+    useEditor.getState().updateStop(index, { lngLat });
+  }, []);
+
   const addPlaceAt = useCallback((lngLat: [number, number]) => {
     const state = useEditor.getState();
-    const targetFilmId = state.film?.id;
-    if (!targetFilmId || state.previewing) return;
+    const session = editorSession();
+    if (!state.film || state.previewing || state.drawingLegId) return;
     setLocating((count) => count + 1);
     // Chained so stops land in click order even when the lookups resolve out of order.
     clickQueue.current = clickQueue.current
       .then(async () => {
         const found = await reverseGeocode(lngLat, { lang: 'ko' }).catch(() => null);
         const current = useEditor.getState();
-        if (current.film?.id !== targetFilmId) return;
+        if (editorSession() !== session) return;
         const coordinates = `${lngLat[1].toFixed(3)}, ${lngLat[0].toFixed(3)}`;
         // The stop sits where the user clicked, not at the centre of whatever the geocoder matched.
         current.addPlace(found ? { ...found, lngLat } : { name: coordinates, label: coordinates, lngLat });
@@ -265,21 +344,14 @@ export function Stage() {
           teardown();
           return;
         }
-        const stopListening = [
-          created.onMapClick(addPlaceAt),
-          created.onStopClick((index) => {
-            const state = useEditor.getState();
-            state.select({ kind: 'stop', index });
-            state.setTab('route');
-          }),
-        ];
+        const stopListening = [created.onMapClick(addPlaceAt), created.onStopClick(selectStop)];
         const destroy = teardown;
         teardown = () => {
           for (const stop of stopListening) stop();
           destroy();
         };
         appliedRatio.current = pixelRatio;
-        applied.current = { scene: created, settings, stops: null, legs: null, previewing: null };
+        applied.current = { scene: created, settings, stops: null, legs: null, previewing: null, drawingIndex: null };
         setFailure((current) => (current?.kind === 'map' ? null : current));
         setScene(created);
       })
@@ -295,21 +367,22 @@ export function Stage() {
       setScene(null);
       teardown();
     };
-  }, [filmId, aspect, attempt, measured, live, addPlaceAt, reportFailure]);
+  }, [filmId, aspect, attempt, measured, live, addPlaceAt, selectStop, reportFailure]);
 
   // Film -> scene. Runs per edit, never per animation frame.
   useEffect(() => {
-    if (!film) return;
+    if (!film || !sceneLegs) return;
     const last = applied.current;
     if (!scene || last.scene !== scene) {
       renderFrame(false);
       transportRef.current?.setTime(playhead.current);
       return;
     }
-    const modeChanged = last.previewing !== previewing;
-    const shapeChanged = !sameShape(last.stops, last.legs, film);
+    const modeChanged = last.previewing !== previewing || last.drawingIndex !== drawingIndex;
+    const shapeChanged = !sameShape(last.stops, last.legs, film.stops, sceneLegs);
+    if (modeChanged || last.stops?.length !== film.stops.length) holdCamera.current = false;
     try {
-      if (modeChanged) scene.setInteractive(!previewing);
+      if (last.previewing !== previewing) scene.setInteractive(!previewing);
       if (last.settings !== film.settings) {
         scene.setSettings(film.settings).then(
           () => {
@@ -318,18 +391,20 @@ export function Stage() {
           (error: unknown) => reportFailure('map', error),
         );
       }
-      if (last.stops !== film.stops || last.legs !== film.legs) scene.setFilm(film);
+      if (last.stops !== film.stops || last.legs !== sceneLegs) scene.setFilm(sceneLegs === film.legs ? film : { ...film, legs: sceneLegs });
     } catch (error) {
       reportFailure('map', error);
       return;
     }
     last.settings = film.settings;
     last.stops = film.stops;
-    last.legs = film.legs;
+    last.legs = sceneLegs;
     last.previewing = previewing;
-    renderFrame(modeChanged || shapeChanged);
+    last.drawingIndex = drawingIndex;
+    // While a leg is drawn or after a stop was dragged the camera is where the user put it; a route arriving must not take it away.
+    renderFrame(modeChanged || (shapeChanged && drawingIndex < 0 && !holdCamera.current));
     transportRef.current?.setTime(playhead.current);
-  }, [scene, film, previewing, renderFrame, reportFailure]);
+  }, [scene, film, sceneLegs, previewing, drawingIndex, renderFrame, reportFailure]);
 
   useEffect(() => {
     overlay.current.failed = false;
@@ -351,6 +426,14 @@ export function Stage() {
     };
   }, [overlayFont, overlayTitle, overlaySubtitle, overlayStops, renderFrame]);
 
+  // Photo records arrive after the film opens; a title card already on screen has to pick their dates up.
+  // The range is a fresh object per stop edit, so only its two dates decide whether anything needs repainting.
+  const dateFrom = dateRange?.from;
+  const dateTo = dateRange?.to;
+  useEffect(() => {
+    renderFrame(false);
+  }, [dateFrom, dateTo, renderFrame]);
+
   useEffect(() => {
     if (!scene) return;
     const timer = window.setTimeout(() => {
@@ -368,12 +451,14 @@ export function Stage() {
     return () => window.clearTimeout(timer);
   }, [scene, fit.scale]);
 
-  // Photo thumbnails are decoded ahead of drawing because the overlay must never await.
+  // Photo thumbnails and the logo are decoded ahead of drawing because the overlay must never await.
+  const logoId = film?.settings.logoId ?? null;
   const photoIds = useMemo(() => {
     const ids: string[] = [];
     for (const stop of film?.stops ?? []) for (const photoId of stop.photoIds) ids.push(photoId);
+    if (logoId) ids.push(logoId);
     return ids.join(' ');
-  }, [film?.stops]);
+  }, [film?.stops, logoId]);
 
   useEffect(() => {
     let current = true;
@@ -463,11 +548,13 @@ export function Stage() {
   if (!film) return null;
 
   const frameStyle = { width: fit.width, height: fit.height, '--stage-scale': fit.scale, visibility: measured ? undefined : 'hidden' } as CSSProperties;
+  const drawnFrom = drawing ? film.stops[drawingIndex] : undefined;
+  const drawnTo = drawing ? film.stops[drawingIndex + 1] : undefined;
 
   return (
     <section className="stage" aria-label="미리보기" style={{ '--film-aspect': `${viewport.width} / ${viewport.height}` } as CSSProperties}>
       <div className="stage__area" ref={areaRef}>
-        <div className="stage__frame" style={frameStyle} data-mode={previewing ? 'preview' : 'edit'} data-tilt-shift={film.settings.tiltShift || undefined}>
+        <div className="stage__frame" style={frameStyle} data-mode={previewing ? 'preview' : drawing ? 'draw' : 'edit'} data-tilt-shift={film.settings.tiltShift || undefined}>
           <div className="stage__map" ref={mapRef} style={{ width: viewport.width, height: viewport.height, transform: `scale(${fit.scale})` }} />
           {film.settings.tiltShift ? (
             <>
@@ -476,6 +563,11 @@ export function Stage() {
             </>
           ) : null}
           <canvas className="stage__overlay" ref={canvasRef} />
+          {!scene || previewing ? null : drawing && drawnFrom && drawnTo ? (
+            <DrawingLayer scene={scene} viewport={viewport} scale={fit.scale} from={drawnFrom.lngLat} to={drawnTo.lngLat} color={film.settings.lineColor} drawing={drawing} />
+          ) : (
+            <StopHandles scene={scene} viewport={viewport} scale={fit.scale} stops={film.stops} onSelect={selectStop} onMove={moveStop} />
+          )}
           {failure ? (
             <div className="stage__error" role="alert">
               <strong>{failure.kind === 'map' ? '지도를 불러오지 못했어요' : '미리보기를 그리지 못했어요'}</strong>
@@ -497,12 +589,20 @@ export function Stage() {
             <p className="stage__hint" role="status">
               장소 이름을 찾는 중이에요
             </p>
+          ) : drawing ? (
+            <p className="stage__hint" role="status">
+              {drawing.panning ? '지도를 맞춘 뒤 ‘지도 이동’을 다시 눌러요' : drawing.points.length === 0 ? '지도를 누르거나 끌어서 길을 그려요' : '두 번 누르거나 완료를 누르면 끝나요'}
+            </p>
           ) : scene && !previewing && film.stops.length === 0 ? (
             <p className="stage__hint">지도를 누르면 그 자리가 첫 장소가 돼요</p>
           ) : null}
         </div>
       </div>
-      <Transport ref={transportRef} timeline={playable} playing={playing} previewing={previewing} onToggle={togglePlay} onSeek={seek} onStop={useEditor.getState().stopPreview} />
+      {drawing && drawnFrom && drawnTo ? (
+        <DrawBar drawing={drawing} fromName={drawnFrom.name} toName={drawnTo.name} />
+      ) : (
+        <Transport ref={transportRef} timeline={playable} playing={playing} previewing={previewing} onToggle={togglePlay} onSeek={seek} onStop={useEditor.getState().stopPreview} />
+      )}
     </section>
   );
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RESOLUTION_SIZE } from '../core/defaults';
 import type { Aspect, Resolution } from '../core/types';
-import { avcCodecString, avcLevelIdc, videoBitrate } from './exportPlan';
+import { avcCodecString, avcLevelIdc, memoryExportLimit, planExportStorage, videoBitrate } from './exportPlan';
 
 function levelFor(resolution: Resolution, aspect: Aspect, fps: number): string {
   const { width, height } = RESOLUTION_SIZE(resolution, aspect);
@@ -45,5 +45,41 @@ describe('videoBitrate', () => {
     expect(videoBitrate(1080, 1920, 30)).toBe(videoBitrate(1920, 1080, 30));
     expect(videoBitrate(1080, 1080, 30)).toBeLessThan(videoBitrate(1920, 1080, 30));
     expect(videoBitrate(1080, 1080, 30)).toBeGreaterThan(videoBitrate(1920, 1080, 30) / 2);
+  });
+});
+
+describe('memoryExportLimit', () => {
+  it('scales with device memory and stays conservative when the browser reports none', () => {
+    expect(memoryExportLimit(8)).toBe(1.5 * 1024 ** 3);
+    expect(memoryExportLimit(4)).toBe(768 * 1024 ** 2);
+    expect(memoryExportLimit(undefined)).toBeLessThan(memoryExportLimit(4));
+    expect(memoryExportLimit(0.25)).toBe(memoryExportLimit(1));
+    expect(memoryExportLimit(32)).toBe(memoryExportLimit(8));
+  });
+});
+
+describe('planExportStorage', () => {
+  const megabytes = (count: number) => count * 1024 ** 2;
+
+  it('keeps small exports in memory without comment, wherever they run', () => {
+    expect(planExportStorage(megabytes(40), true, 8)).toEqual({ mode: 'memory', allowed: true, warning: null });
+    expect(planExportStorage(megabytes(40), false, 2)).toEqual({ mode: 'memory', allowed: true, warning: null });
+  });
+
+  it('streams large exports to disk when the browser can, however large', () => {
+    expect(planExportStorage(megabytes(1200), true, 8)).toEqual({ mode: 'disk', allowed: true, warning: null });
+    expect(planExportStorage(megabytes(40_000), true, 4)).toEqual({ mode: 'disk', allowed: true, warning: null });
+  });
+
+  it('warns before a large in-memory export and refuses one past the limit', () => {
+    const risky = planExportStorage(megabytes(600), false, 4);
+    expect(risky.mode).toBe('memory');
+    expect(risky.allowed).toBe(true);
+    expect(risky.warning).toMatch(/메모리/);
+
+    // A two-minute 4K film at 45 Mbit/s on a 4 GB phone: refused up front instead of failing after every frame was rendered.
+    const tooLarge = planExportStorage((45_000_000 * 150) / 8, false, 4);
+    expect(tooLarge.allowed).toBe(false);
+    expect(tooLarge.warning).toContain('768MB');
   });
 });

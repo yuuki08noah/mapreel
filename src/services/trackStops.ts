@@ -6,9 +6,21 @@ import type { ImportedStop } from './importers';
 import { STOP_RADIUS_METERS } from './photoClusters';
 
 const LEG_MAXIMUM_POINTS = 3000;
+/** Past these a file is refused before any per-vertex work: no trip needs them and the page would freeze on it. */
+const TRACK_MAXIMUM_VERTICES = 500_000;
+const WAYPOINT_MAXIMUM = 1000;
+/** Longest side of the vertex lookup grid, in cells; bounds what a lookup far from every vertex has to walk. */
+const GRID_MAXIMUM_SIDE = 256;
 /** Consecutive track points closer than this (~0.1 mm) are one point. */
 const DUPLICATE_TOLERANCE_DEGREES = 1e-9;
 const DEGREES_TO_RADIANS = Math.PI / 180;
+
+interface Collected {
+  waypoints: Waypoint[];
+  /** One entry per feature, holding its line parts. */
+  tracks: LngLat[][][];
+  vertexCount: number;
+}
 
 interface Waypoint {
   name: string;
@@ -37,8 +49,16 @@ function toLine(positions: Position[]): LngLat[] {
   return line;
 }
 
-/** Sorts a geometry into waypoints (points) and tracks (one entry per feature, holding its line parts). */
-function collectGeometry(geometry: Geometry, properties: GeoJsonProperties, waypoints: Waypoint[], tracks: LngLat[][][]): void {
+function addLines(lines: Position[][], collected: Collected): void {
+  for (const line of lines) collected.vertexCount += line.length;
+  if (collected.vertexCount > TRACK_MAXIMUM_VERTICES) {
+    throw new Error(`경로가 너무 깁니다. 좌표가 ${TRACK_MAXIMUM_VERTICES.toLocaleString('ko-KR')}개 이하인 파일을 사용하세요.`);
+  }
+  collected.tracks.push(lines.map(toLine));
+}
+
+/** Sorts a geometry into waypoints (points) and tracks. Throws once the file exceeds the import limits. */
+function collectGeometry(geometry: Geometry, properties: GeoJsonProperties, collected: Collected): void {
   switch (geometry.type) {
     case 'Point':
     case 'MultiPoint': {
@@ -48,28 +68,166 @@ function collectGeometry(geometry: Geometry, properties: GeoJsonProperties, wayp
       for (const position of geometry.type === 'Point' ? [geometry.coordinates] : geometry.coordinates) {
         const point = toLngLat(position);
         if (!point) continue;
+        if (collected.waypoints.length === WAYPOINT_MAXIMUM) {
+          throw new Error(`지점이 너무 많습니다. 지점이 ${WAYPOINT_MAXIMUM.toLocaleString('ko-KR')}개 이하인 파일을 사용하세요.`);
+        }
         const waypoint: Waypoint = { name, lngLat: [wrapLongitude(point[0]), point[1]] };
         if (!Number.isNaN(time)) waypoint.takenAt = time;
-        waypoints.push(waypoint);
+        collected.waypoints.push(waypoint);
       }
       break;
     }
     case 'LineString':
-      tracks.push([toLine(geometry.coordinates)]);
+      addLines([geometry.coordinates], collected);
       break;
     case 'MultiLineString':
-      tracks.push(geometry.coordinates.map(toLine));
+      addLines(geometry.coordinates, collected);
       break;
     case 'GeometryCollection':
-      for (const member of geometry.geometries) collectGeometry(member, properties, waypoints, tracks);
+      for (const member of geometry.geometries) collectGeometry(member, properties, collected);
       break;
     default:
       break;
   }
 }
 
-/** Pins every waypoint to the track vertex nearest to it; result is indexed by chain.
- *  Coordinates go into flat typed arrays first: this is waypoints × vertices work on tracks of 100k+ points. */
+/** Track vertices bucketed into a uniform longitude/latitude grid, so the vertex nearest to a point is found by
+ *  looking at the cells around it instead of the whole track. */
+class VertexGrid {
+  private readonly longitudes: Float64Array;
+  private readonly latitudes: Float64Array;
+  private readonly west: number;
+  private readonly east: number;
+  private readonly south: number;
+  private readonly north: number;
+  private readonly columns: number;
+  private readonly rows: number;
+  private readonly cellWidth: number;
+  private readonly cellHeight: number;
+  /** The vertices of cell c are cellVertices[cellStarts[c] .. cellStarts[c + 1]), in ascending order. */
+  private readonly cellStarts: Int32Array;
+  private readonly cellVertices: Int32Array;
+  private nearestVertex = 0;
+  private nearestDistance = Infinity;
+
+  /** `longitudes` must be wrapped to ±180. */
+  constructor(longitudes: Float64Array, latitudes: Float64Array) {
+    const vertexCount = longitudes.length;
+    let west = Infinity;
+    let east = -Infinity;
+    let south = Infinity;
+    let north = -Infinity;
+    for (let vertex = 0; vertex < vertexCount; vertex++) {
+      if (longitudes[vertex] < west) west = longitudes[vertex];
+      if (longitudes[vertex] > east) east = longitudes[vertex];
+      if (latitudes[vertex] < south) south = latitudes[vertex];
+      if (latitudes[vertex] > north) north = latitudes[vertex];
+    }
+    // Cells are about square on the ground at the middle latitude, with roughly one cell per vertex.
+    const groundWidth = (east - west) * Math.cos(((south + north) / 2) * DEGREES_TO_RADIANS);
+    const groundHeight = north - south;
+    const cellSize = Math.max(groundWidth, groundHeight) / Math.min(GRID_MAXIMUM_SIDE, Math.ceil(Math.sqrt(vertexCount)));
+    const columns = cellSize > 0 ? Math.max(1, Math.ceil(groundWidth / cellSize)) : 1;
+    const rows = cellSize > 0 ? Math.max(1, Math.ceil(groundHeight / cellSize)) : 1;
+    const cellWidth = (east - west) / columns || 1;
+    const cellHeight = (north - south) / rows || 1;
+
+    const cellOfVertex = new Int32Array(vertexCount);
+    const cellStarts = new Int32Array(columns * rows + 1);
+    for (let vertex = 0; vertex < vertexCount; vertex++) {
+      const column = Math.min(columns - 1, Math.floor((longitudes[vertex] - west) / cellWidth));
+      const row = Math.min(rows - 1, Math.floor((latitudes[vertex] - south) / cellHeight));
+      const cell = row * columns + column;
+      cellOfVertex[vertex] = cell;
+      cellStarts[cell + 1]++;
+    }
+    for (let cell = 0; cell < columns * rows; cell++) cellStarts[cell + 1] += cellStarts[cell];
+    const nextSlot = cellStarts.slice(0, columns * rows);
+    const cellVertices = new Int32Array(vertexCount);
+    for (let vertex = 0; vertex < vertexCount; vertex++) cellVertices[nextSlot[cellOfVertex[vertex]]++] = vertex;
+
+    this.longitudes = longitudes;
+    this.latitudes = latitudes;
+    this.west = west;
+    this.east = east;
+    this.south = south;
+    this.north = north;
+    this.columns = columns;
+    this.rows = rows;
+    this.cellWidth = cellWidth;
+    this.cellHeight = cellHeight;
+    this.cellStarts = cellStarts;
+    this.cellVertices = cellVertices;
+  }
+
+  /** Index of the vertex nearest to the point (the lowest index among equally near ones). */
+  nearest(longitude: number, latitude: number): number {
+    const longitudeScale = Math.cos(latitude * DEGREES_TO_RADIANS);
+    this.nearestVertex = 0;
+    this.nearestDistance = Infinity;
+    this.search(longitude, latitude, longitudeScale);
+    // The same point one turn west and east: the nearest vertex may lie across the antimeridian.
+    this.search(longitude - 360, latitude, longitudeScale);
+    this.search(longitude + 360, latitude, longitudeScale);
+    return this.nearestVertex;
+  }
+
+  /** Walks the cells in growing square rings around the point until no unvisited cell can hold a nearer vertex. */
+  private search(longitude: number, latitude: number, longitudeScale: number): void {
+    const outsideLongitude = Math.max(this.west - longitude, longitude - this.east, 0) * longitudeScale;
+    const outsideLatitude = Math.max(this.south - latitude, latitude - this.north, 0);
+    if (outsideLongitude * outsideLongitude + outsideLatitude * outsideLatitude > this.nearestDistance) return;
+
+    const lastColumn = this.columns - 1;
+    const lastRow = this.rows - 1;
+    const column = Math.floor((longitude - this.west) / this.cellWidth);
+    const row = Math.floor((latitude - this.south) / this.cellHeight);
+    const ringDepth = Math.min(this.cellWidth * longitudeScale, this.cellHeight);
+    const firstRing = Math.max(0, -column, column - lastColumn, -row, row - lastRow);
+    const lastRing = Math.max(column, lastColumn - column, row, lastRow - row);
+    for (let ring = firstRing; ring <= lastRing; ring++) {
+      // A vertex in ring n lies more than n - 1 cells from the point along one axis.
+      const unseenDistance = (ring - 1) * ringDepth;
+      if (ring > 0 && unseenDistance * unseenDistance > this.nearestDistance) return;
+      const top = row - ring;
+      const bottom = row + ring;
+      const left = column - ring;
+      const right = column + ring;
+      const fromColumn = Math.max(left, 0);
+      const toColumn = Math.min(right, lastColumn);
+      const fromRow = Math.max(top + 1, 0);
+      const toRow = Math.min(bottom - 1, lastRow);
+      if (top >= 0 && top <= lastRow) {
+        for (let cellColumn = fromColumn; cellColumn <= toColumn; cellColumn++) this.scanCell(top * this.columns + cellColumn, longitude, latitude, longitudeScale);
+      }
+      if (ring > 0 && bottom <= lastRow && bottom >= 0) {
+        for (let cellColumn = fromColumn; cellColumn <= toColumn; cellColumn++) this.scanCell(bottom * this.columns + cellColumn, longitude, latitude, longitudeScale);
+      }
+      if (left >= 0 && left <= lastColumn) {
+        for (let cellRow = fromRow; cellRow <= toRow; cellRow++) this.scanCell(cellRow * this.columns + left, longitude, latitude, longitudeScale);
+      }
+      if (right <= lastColumn && right >= 0) {
+        for (let cellRow = fromRow; cellRow <= toRow; cellRow++) this.scanCell(cellRow * this.columns + right, longitude, latitude, longitudeScale);
+      }
+    }
+  }
+
+  private scanCell(cell: number, longitude: number, latitude: number, longitudeScale: number): void {
+    const end = this.cellStarts[cell + 1];
+    for (let slot = this.cellStarts[cell]; slot < end; slot++) {
+      const vertex = this.cellVertices[slot];
+      const longitudeOffset = (this.longitudes[vertex] - longitude) * longitudeScale;
+      const latitudeOffset = this.latitudes[vertex] - latitude;
+      const distance = longitudeOffset * longitudeOffset + latitudeOffset * latitudeOffset;
+      if (distance < this.nearestDistance || (distance === this.nearestDistance && vertex < this.nearestVertex)) {
+        this.nearestDistance = distance;
+        this.nearestVertex = vertex;
+      }
+    }
+  }
+}
+
+/** Pins every waypoint to the track vertex nearest to it; result is indexed by chain. */
 function pinWaypoints(chains: LngLat[][], waypoints: Waypoint[]): Anchor[][] {
   const anchorsByChain: Anchor[][] = chains.map(() => []);
   if (waypoints.length === 0) return anchorsByChain;
@@ -88,24 +246,9 @@ function pinWaypoints(chains: LngLat[][], waypoints: Waypoint[]): Anchor[][] {
     }
   }
 
+  const grid = new VertexGrid(longitudes, latitudes);
   for (const waypoint of waypoints) {
-    const longitude = waypoint.lngLat[0];
-    const latitude = waypoint.lngLat[1];
-    const longitudeScale = Math.cos(latitude * DEGREES_TO_RADIANS);
-    let nearest = 0;
-    let nearestDistance = Infinity;
-    for (let index = 0; index < vertexCount; index++) {
-      let longitudeOffset = longitudes[index] - longitude;
-      if (longitudeOffset > 180) longitudeOffset -= 360;
-      else if (longitudeOffset < -180) longitudeOffset += 360;
-      longitudeOffset *= longitudeScale;
-      const latitudeOffset = latitudes[index] - latitude;
-      const distance = longitudeOffset * longitudeOffset + latitudeOffset * latitudeOffset;
-      if (distance < nearestDistance) {
-        nearestDistance = distance;
-        nearest = index;
-      }
-    }
+    const nearest = grid.nearest(waypoint.lngLat[0], waypoint.lngLat[1]);
     let chain = chainOffsets.length - 1;
     while (chainOffsets[chain] > nearest) chain--;
     anchorsByChain[chain].push({ ...waypoint, chain, vertex: nearest - chainOffsets[chain] });
@@ -137,13 +280,13 @@ function legBetween(chain: LngLat[], from: Anchor, to: Anchor): LngLat[] {
  *    continue within the stop radius (GPS pauses) are treated as one stretch.
  *  - `legGeometries[i]` is the track from stop i to stop i + 1, or `[]` where the file has no track between them. */
 export function stopsFromGeoJson(input: GeoJSON): { stops: ImportedStop[]; legGeometries: LngLat[][] } {
-  const waypoints: Waypoint[] = [];
-  const tracks: LngLat[][][] = [];
+  const collected: Collected = { waypoints: [], tracks: [], vertexCount: 0 };
   const features = input.type === 'FeatureCollection' ? input.features : [input];
   for (const feature of features) {
-    if (feature.type !== 'Feature') collectGeometry(feature, null, waypoints, tracks);
-    else if (feature.geometry) collectGeometry(feature.geometry, feature.properties, waypoints, tracks);
+    if (feature.type !== 'Feature') collectGeometry(feature, null, collected);
+    else if (feature.geometry) collectGeometry(feature.geometry, feature.properties, collected);
   }
+  const { waypoints, tracks } = collected;
 
   const chains: LngLat[][] = [];
   for (const parts of tracks) {

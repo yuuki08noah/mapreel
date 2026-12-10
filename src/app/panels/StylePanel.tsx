@@ -1,6 +1,6 @@
 // OWNER: panels agent. 스타일 tab: map style, colour themes, map options, route line, visited-country fill.
 import type { CSSProperties } from 'react';
-import type { FilmSettings, MapStyleId } from '../../core/types';
+import type { FilmSettings, LabelLanguage, MapStyleId } from '../../core/types';
 import { MAP_STYLES } from '../../map/scene';
 import { useEditor } from '../store';
 import { ChoiceGrid, ColorInput, Field, Icon, Section, Segmented, Slider, Toggle } from '../ui';
@@ -62,7 +62,7 @@ const COLOR_THEMES: ColorTheme[] = [
 
 const MAP_STYLE_KEYS = ['style', 'lineColor', 'lineStyle', 'pointColor'] as const;
 const THEME_KEYS = ['style', 'lineColor', 'pointColor', 'countryFillColor'] as const;
-const MAP_OPTION_KEYS = ['projection', 'terrain3d', 'tiltShift', 'showLabels'] as const;
+const MAP_OPTION_KEYS = ['projection', 'terrain3d', 'tiltShift', 'showLabels', 'labelLanguage'] as const;
 const ROUTE_KEYS = ['lineColor', 'lineWidth', 'lineStyle', 'pointColor'] as const;
 const COUNTRY_KEYS = ['countryFill', 'countryFillColor', 'style'] as const;
 
@@ -76,6 +76,11 @@ const PROJECTION_OPTIONS: { value: FilmSettings['projection']; label: string }[]
 const LINE_STYLE_OPTIONS: { value: FilmSettings['lineStyle']; label: string }[] = [
   { value: 'solid', label: '실선' },
   { value: 'dashed', label: '점선' },
+];
+const LABEL_LANGUAGE_OPTIONS: { value: LabelLanguage; label: string }[] = [
+  { value: 'ko', label: '한국어' },
+  { value: 'en', label: 'English' },
+  { value: 'local', label: '현지어' },
 ];
 
 function MapStyleSection() {
@@ -171,6 +176,15 @@ function MapOptionsSection() {
       <Toggle label="3D 지형" hint="카메라를 기울여 산과 계곡을 입체로 보여 줘요." checked={settings.terrain3d} onChange={(terrain3d) => setSettings({ terrain3d })} />
       <Toggle label="미니어처" hint="위아래를 흐리게 해 모형처럼 보이게 해요." checked={settings.tiltShift} onChange={(tiltShift) => setSettings({ tiltShift })} />
       <Toggle label="지명 표시" checked={settings.showLabels} onChange={(showLabels) => setSettings({ showLabels })} />
+      <Field label="지명 언어" layout="row" hint={settings.labelLanguage === 'local' ? '그 나라에서 쓰는 이름 그대로 보여 줘요.' : undefined}>
+        <Segmented
+          label="지명 언어"
+          value={settings.labelLanguage}
+          options={LABEL_LANGUAGE_OPTIONS}
+          disabled={!settings.showLabels}
+          onChange={(labelLanguage) => setSettings({ labelLanguage })}
+        />
+      </Field>
     </Section>
   );
 }

@@ -86,9 +86,15 @@ export function chunkSizeFor(vertexCount: number): number {
 export class PartialPath {
   /** Path vertices from the window start through the last one passed, followed by the tip. Handed to the map as-is. */
   readonly coordinates: LngLat[] = [];
-  private readonly tip: LngLat = [0, 0];
+  /** Where the drawn part ends. */
+  readonly tip: LngLat = [0, 0];
+  /** Path index of the first vertex held in `coordinates`. */
+  firstVertex = 0;
+  /** Path index of the last vertex before the tip. */
+  lastVertex = 0;
+  /** Meters from the start of the path to the tip. */
+  distance = 0;
   private path: LegPath | null = null;
-  private startVertex = 0;
   private heldCount = 0;
 
   /** Starts drawing another leg (or none). */
@@ -114,10 +120,12 @@ export class PartialPath {
     const distance = Math.min(Math.max(fraction, 0), 1) * path.length;
     const lastPassed = vertexIndexAt(path, distance);
     const firstHeld = Math.min(Math.max(startVertex, 0), lastPassed);
-    if (firstHeld !== this.startVertex) {
-      this.startVertex = firstHeld;
+    if (firstHeld !== this.firstVertex) {
+      this.firstVertex = firstHeld;
       this.heldCount = 0;
     }
+    this.lastVertex = lastPassed;
+    this.distance = distance;
     const heldCount = lastPassed - firstHeld + 1;
 
     coordinates.length = Math.min(this.heldCount, heldCount);

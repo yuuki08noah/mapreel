@@ -213,6 +213,49 @@ describe('camera framing', () => {
     assertContinuous(film, { width: 540, height: 960 });
   });
 
+  it('keeps eastbound multi-leg tracks and arrival holds in the same wrapped world', () => {
+    const film = makeFilm([[0, 0], [-90, 0], [30, 0], [120, 0]]);
+    film.legs[0]!.geometry = [[0, 0], [90, 0], [179, 0], [-90, 0]];
+    film.legs[1]!.geometry = [[270, 0], [330, 0], [390, 0]];
+    film.legs[2]!.geometry = [[30, 0], [75, 0], [120, 0]];
+    const timeline = buildTimeline(film, viewport);
+    const expectedEnds = [270, 390, 480];
+    let longitude = 0;
+    film.legs.forEach((_, index) => {
+      const move = moveSegment(timeline, index);
+      for (let sample = 0; sample <= 600; sample++) {
+        const frame = frameAt(film, timeline, viewport, move.start + (move.end - move.start) * sample / 600);
+        longitude = unwrapLongitude(frame.camera.center[0], longitude);
+      }
+      const arrival = frameAt(film, timeline, viewport, move.end);
+      expect(arrival.activeStop).toBe(index + 1);
+      expect(longitude).toBeCloseTo(expectedEnds[index]!, 8);
+      expect(unwrapLongitude(arrival.camera.center[0], expectedEnds[index]!)).toBeCloseTo(expectedEnds[index]!, 8);
+    });
+    assertContinuous(film);
+  });
+
+  it('invalidates cached overviews for replacement stop/leg arrays and viewport changes', () => {
+    const film = curvedRoad();
+    const original = overviewFrame(film, viewport);
+    const overlayEdit = { ...film, settings: { ...film.settings, subtitle: 'Another caption' } };
+    expect(overviewFrame(overlayEdit, viewport)).toEqual(original);
+    const portrait = { width: 540, height: 960 };
+    const portraitOverview = overviewFrame(film, portrait);
+    expect(portraitOverview.camera.zoom).not.toBe(original.camera.zoom);
+    expect(overviewFrame(film, viewport)).toEqual(original);
+    const rerouted = { ...film, legs: film.legs.map((leg) => ({ ...leg, geometry: [] })) };
+    const reroutedOverview = overviewFrame(rerouted, viewport);
+    expect(reroutedOverview.distanceSoFar).toBeLessThan(original.distanceSoFar);
+    expect(reroutedOverview.camera.center[1]).toBeCloseTo(36);
+    const single = makeFilm([[127, 37]]);
+    overviewFrame(single, viewport);
+    const moved = { ...single, stops: [{ ...single.stops[0]!, lngLat: [130, 40] as LngLat }] };
+    const movedOverview = overviewFrame(moved, viewport);
+    expect(movedOverview.camera.center[0]).toBe(130);
+    expect(movedOverview.camera.center[1]).toBeCloseTo(40);
+  });
+
   it.each([{ width: 960, height: 540 }, { width: 540, height: 960 }, { width: 540, height: 540 }])('keeps bent roads and long flights inside the central 80% at $width × $height', (size) => {
     for (const film of [curvedRoad(), makeFilm([[139.69, 35.68], [-118.24, 34.05]])]) {
       const timeline = buildTimeline(film, size);
@@ -293,7 +336,7 @@ describe('camera framing', () => {
   });
 });
 
-it('samples 20 legs × 2,000 points below 0.05ms per frame', () => {
+it('samples timeline and cached overview frames below 0.05ms for 20 legs × 2,000 points', () => {
   const film = makeFilm(Array.from({ length: 21 }, (_, index): LngLat => [-100 + index, 35]));
   film.legs.forEach((leg: Leg, legIndex) => {
     leg.geometry = Array.from({ length: 2000 }, (_, pointIndex): LngLat => {
@@ -318,4 +361,15 @@ it('samples 20 legs × 2,000 points below 0.05ms per frame', () => {
   expect(Number.isFinite(checksum)).toBe(true);
   expect(average).toBeLessThan(0.05);
   process.stdout.write(`frameAt benchmark: ${average.toFixed(6)} ms/frame (${samples.toLocaleString()} samples, 40,000 geometry points)\n`);
+  const overlayEdit = { ...film, settings: { ...film.settings, subtitle: 'Overlay-only edit' } };
+  overviewFrame(film, viewport);
+  for (let index = 0; index < 2000; index++) checksum += overviewFrame(index % 2 ? film : overlayEdit, viewport).camera.zoom;
+  const overviewStart = performance.now();
+  for (let index = 0; index < samples; index++) {
+    checksum += overviewFrame(index % 2 ? film : overlayEdit, viewport).camera.zoom;
+  }
+  const overviewAverage = (performance.now() - overviewStart) / samples;
+  expect(Number.isFinite(checksum)).toBe(true);
+  expect(overviewAverage).toBeLessThan(0.05);
+  process.stdout.write(`overviewFrame benchmark: ${overviewAverage.toFixed(6)} ms/frame (${samples.toLocaleString()} samples, unchanged stop/leg arrays)\n`);
 });

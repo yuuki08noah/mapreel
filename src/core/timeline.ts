@@ -87,7 +87,15 @@ interface PathPosition {
   latitude: number;
 }
 
+interface PreparedOverview {
+  width: number;
+  height: number;
+  view: ProjectedView;
+  totalDistance: number;
+}
+
 const timelineData = new WeakMap<Timeline, TimelineData>();
+const overviewData = new WeakMap<Film['legs'], WeakMap<Film['stops'], PreparedOverview>>();
 
 function preparePath(geometry: LngLat[], from: LngLat, to: LngLat): PreparedPath {
   const points = geometry.length > 1 ? geometry : [from, to];
@@ -112,14 +120,6 @@ function preparePath(geometry: LngLat[], from: LngLat, to: LngLat): PreparedPath
     north = Math.max(north, point[1]);
   }
   return { longitudes, latitudes, distances, length: distances[points.length - 1]!, bounds: [[west, south], [east, north]] };
-}
-
-function unwrappedStops(film: Film): LngLat[] {
-  let previousLongitude = film.stops[0]?.lngLat[0] ?? 0;
-  return film.stops.map((stop) => {
-    previousLongitude = unwrapLongitude(stop.lngLat[0], previousLongitude);
-    return [previousLongitude, stop.lngLat[1]];
-  });
 }
 
 function projectedFit(bounds: Bounds, viewport: Viewport): ProjectedView {
@@ -160,8 +160,13 @@ function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bo
 }
 
 function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
-  const stops = unwrappedStops(film);
-  const paths = film.legs.map((leg, index) => preparePath(leg.geometry, stops[index]!, stops[index + 1]!));
+  const stops = film.stops.map((stop): LngLat => [stop.lngLat[0], stop.lngLat[1]]);
+  const paths = film.legs.map((leg, index) => {
+    const path = preparePath(leg.geometry, stops[index]!, stops[index + 1]!);
+    const endpoint = path.longitudes.length - 1;
+    stops[index + 1] = [path.longitudes[endpoint]!, path.latitudes[endpoint]!];
+    return path;
+  });
   const prefixDistances = new Float64Array(paths.length + 1);
   let west = Infinity;
   let east = -Infinity;
@@ -360,8 +365,23 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
 
 /** Static overview: every leg drawn, camera fitting the whole route. Used while editing. */
 export function overviewFrame(film: Film, viewport: Viewport): FrameState {
-  const data = prepareTimeline(film, viewport);
-  const view = data.camera.overview;
+  let cachedStops = overviewData.get(film.legs);
+  let prepared = cachedStops?.get(film.stops);
+  if (!prepared || prepared.width !== viewport.width || prepared.height !== viewport.height) {
+    const data = prepareTimeline(film, viewport);
+    prepared = {
+      width: viewport.width,
+      height: viewport.height,
+      view: data.camera.overview,
+      totalDistance: data.prefixDistances[data.paths.length]!,
+    };
+    if (!cachedStops) {
+      cachedStops = new WeakMap();
+      overviewData.set(film.legs, cachedStops);
+    }
+    cachedStops.set(film.stops, prepared);
+  }
+  const view = prepared.view;
   return {
     t: 0,
     camera: { center: [longitudeFromMercator(view.x), latitudeFromMercator(view.y)], zoom: view.zoom, bearing: 0, pitch: 0 },
@@ -369,7 +389,7 @@ export function overviewFrame(film: Film, viewport: Viewport): FrameState {
     vehicle: null,
     reachedStops: film.stops.length,
     activeStop: null,
-    distanceSoFar: data.prefixDistances[data.paths.length]!,
+    distanceSoFar: prepared.totalDistance,
     intro: 0,
     outro: 0,
   };

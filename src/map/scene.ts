@@ -1,11 +1,20 @@
 // OWNER: map agent. Wraps MapLibre; renders route, stops, vehicle, labels, country fill.
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson';
-import { AttributionControl, MapLibreMap, setWorkerUrl, type GeoJSONSource, type GeoJSONSourceDiff, type MapMouseEvent } from 'maplibre-gl';
+import {
+  MapLibreMap,
+  setWorkerUrl,
+  type ErrorEvent,
+  type GeoJSONSource,
+  type GeoJSONSourceDiff,
+  type MapMouseEvent,
+  type MapSourceDataEvent,
+} from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { Film, FilmSettings, Leg, LngLat, MapStyleId, PhotoResolver, Stop } from '../core/types';
 import type { FrameState } from '../core/timeline';
 import type { RasterImage } from './canvas';
+import type * as classicDetail from './classicDetail';
 import { loadCountryAtlas, type CountryAtlas } from './countries';
 import {
   EMPTY_COLLECTION,
@@ -28,11 +37,17 @@ import {
   composeStyle,
   countryFillVisible,
 } from './layers';
+import { applyLabelLanguage } from './labelLanguage';
+import { LiveOverlay } from './liveLayer';
+import { copyMark, planTipPatch, type LiveMark } from './liveTip';
 import { parsePhotoImageId, photoImageId, renderPhotoMarker } from './photoMarker';
 import { PartialPath, buildLegPath, chunkSizeFor, vertexIndexAt, type LegPath } from './routeGeometry';
 import { SpaceBackdrop } from './spaceBackdrop';
-import { COUNTRIES_SOURCE, LOCAL_IDEOGRAPH_FONT_FAMILY, loadBaseStyle, type BaseStyle } from './styles';
-import { MAX_ALTITUDE_SCALE, VEHICLE_IMAGE_ID, VEHICLE_SHADOW_IMAGE_ID, renderVehicleImage } from './vehicleIcons';
+import { settledWithinLimits, styleLoaded, type StartupLimits } from './startup';
+import { CLASSIC_DETAIL_MIN_ZOOM, CLASSIC_DETAIL_SOURCE, COUNTRIES_SOURCE, LOCAL_IDEOGRAPH_FONT_FAMILY, loadBaseStyle, type BaseStyle } from './styles';
+import type { DrawableVehicle } from './vehicleIcons';
+
+export { attributionFor } from './attribution';
 
 // MapLibre 6 looks for its worker next to its own module, which no bundler output provides.
 setWorkerUrl(workerUrl);
@@ -65,23 +80,27 @@ export interface SceneOptions {
   /** Required for export so the canvas can be read after render. */
   preserveDrawingBuffer?: boolean;
   photos?: PhotoResolver;
+  /** Cancels startup: `create` rejects with the signal's reason and removes the map it had begun. */
+  signal?: AbortSignal;
 }
 
 const DONE = { done: true };
 const NOT_DONE = { done: false };
 const VISITED = { visited: true };
 const NOT_VISITED = { visited: false };
-const SKIP_VALIDATION = { validate: false };
 /** Progress at which a leg counts as fully drawn and is shown from the static route source. */
 const LEG_DONE_THRESHOLD = 1 - 1e-9;
-/** Screen pixels the vehicle shadow slides away at full altitude. */
-const SHADOW_DRIFT = 16;
 const CLICK_SLOP = 6;
-/** Extra vehicle size at a fully tilted camera, as a fraction. */
-const PITCH_BOOST = 0.5;
 const MAX_FOLLOW_UP_REDRAWS = 8;
+/** A style that has not loaded by then never will: MapLibre reports nothing more for a style it gave up on. */
+const STARTUP_TIMEOUT_MS = 20000;
+/** Wait before the classic style's close-up tiles are tried again after they failed. */
+const DETAIL_RETRY_MS = 30000;
 
-type VehicleProperties = { icon: string; shadow: string; bearing: number; size: number; shadowSize: number; shadowOpacity: number };
+type ClassicDetail = typeof classicDetail;
+
+/** A hidden tab gets no animation frames, which MapLibre needs to load a style; startup clocks wait with it. */
+const tabHidden = (): boolean => document.visibilityState === 'hidden';
 
 async function loadBaseStyleOrClassic(id: MapStyleId): Promise<BaseStyle> {
   try {
@@ -94,11 +113,25 @@ async function loadBaseStyleOrClassic(id: MapStyleId): Promise<BaseStyle> {
 }
 
 export class MapScene {
-  /** Resolves once the style and custom layers are ready. */
+  /**
+   * Resolves once the style and custom layers are ready. Rejects when the style is refused, does not load in time
+   * or `opts.signal` aborts; the map it had begun is removed before it rejects.
+   */
   static async create(opts: SceneOptions): Promise<MapScene> {
-    const base = await loadBaseStyleOrClassic(opts.settings.style);
+    const startedAt = performance.now();
+    const limits = (): StartupLimits => ({
+      signal: opts.signal,
+      timeoutMs: Math.max(0, STARTUP_TIMEOUT_MS - (performance.now() - startedAt)),
+      paused: tabHidden,
+    });
+    const base = await settledWithinLimits(loadBaseStyleOrClassic(opts.settings.style), limits(), 'map style download');
     const scene = new MapScene(opts, base);
-    await scene.mapInstance.once('style.load');
+    try {
+      await styleLoaded(scene.mapInstance, limits());
+    } catch (error) {
+      scene.destroy();
+      throw error;
+    }
     scene.onStyleLoad();
     return scene;
   }
@@ -106,7 +139,8 @@ export class MapScene {
   private readonly mapInstance: MapLibreMap;
   private readonly photos: PhotoResolver | undefined;
   private readonly backdrop = new SpaceBackdrop();
-  /** Generated icons and photo markers, kept so a style swap can restore them without redrawing. */
+  private readonly live = new LiveOverlay(LAYER.liveTip, LAYER.vehicle);
+  /** Photo markers, kept so a style swap can restore them without redrawing. */
   private readonly images = new Map<string, RasterImage>();
   private readonly failedPhotos = new Set<string>();
   private readonly mapClickCallbacks = new Set<(lngLat: [number, number]) => void>();
@@ -159,13 +193,11 @@ export class MapScene {
     properties: { part: OVERLAP_PART },
     geometry: { type: 'LineString', coordinates: [] },
   };
-  private readonly vehiclePosition: LngLat = [0, 0];
-  private readonly vehicleProperties: VehicleProperties = { icon: '', shadow: '', bearing: 0, size: 1, shadowSize: 1, shadowOpacity: 0 };
-  private readonly vehicleFeature: Feature<Point, VehicleProperties> = {
-    type: 'Feature',
-    properties: this.vehicleProperties,
-    geometry: { type: 'Point', coordinates: this.vehiclePosition },
-  };
+  /** What the live source was last handed and how much of that is on screen; the overlay draws the difference. */
+  private readonly liveSent: LiveMark = { path: null, vertex: 0, distance: 0, tip: [0, 0] };
+  private readonly liveLanded: LiveMark = { path: null, vertex: 0, distance: 0, tip: [0, 0] };
+  private liveInFlight = false;
+  private liveDirty = false;
   private readonly liveFeatures: Feature[] = [];
   private readonly liveData: FeatureCollection = { type: 'FeatureCollection', features: this.liveFeatures };
   private readonly camera = { center: [0, 0] as LngLat, zoom: 0, bearing: 0, pitch: 0 };
@@ -184,8 +216,10 @@ export class MapScene {
   private trailChunks = 0;
   private appliedActiveProgress = -1;
   private appliedLiveLine = false;
-  private appliedVehicle = false;
-  private appliedShadowDrift = 0;
+  private detail: ClassicDetail | null = null;
+  private detailState: 'off' | 'loading' | 'added' | 'shown' = 'off';
+  private detailTask: Promise<void> | null = null;
+  private detailRetryAt = 0;
   private appliedReached = 0;
   private appliedActiveStop = -1;
   private appliedVisited = new Set<number>();
@@ -199,6 +233,8 @@ export class MapScene {
     this.interactive = options.interactive;
     this.photos = options.photos;
     this.backdrop.setColors(base.palette);
+    this.live.setLine(options.settings.lineColor, options.settings.lineWidth);
+    this.live.setGlobe(options.settings.projection === 'globe');
     this.mapInstance = new MapLibreMap({
       container: options.container,
       style: this.composeCurrentStyle(),
@@ -215,13 +251,13 @@ export class MapScene {
       refreshExpiredTiles: false,
     });
     const map = this.mapInstance;
-    // Bottom corners belong to the overlay's caption and stats.
-    map.addControl(new AttributionControl({ compact: true }), 'top-right');
     map.setMissingStyleImageResolver(this.resolveImage);
     map.on('click', this.handleClick);
     map.on('mousemove', this.handleMouseMove);
     map.on('movestart', this.handleMoveStart);
+    map.on('zoom', this.syncDetail);
     map.on('data', this.queueRedraw);
+    map.on('sourcedata', this.handleSourceData);
     this.redrawChannel.port1.onmessage = () => {
       this.redrawQueued = false;
       if (this.idleWaits === 0 || this.destroyed) return;
@@ -230,7 +266,7 @@ export class MapScene {
       // the next display refresh; the cap keeps a map that never settles from spinning.
       if (this.idleWaits > 0 && map.loaded() && this.followUpRedraws++ < MAX_FOLLOW_UP_REDRAWS) this.queueRedraw();
     };
-    map.on('error', (event) => console.warn('map error:', event.error?.message ?? event));
+    map.on('error', this.handleError);
     this.setInteractive(options.interactive);
   }
 
@@ -305,7 +341,10 @@ export class MapScene {
         resolve();
       };
       const onIdle = () => {
-        if (!this.settingsTask && !this.atlasTask) finish(false);
+        if (this.settingsTask || this.atlasTask || this.detailTask || !this.advanceLive()) return;
+        // Revealing restyles layers, so the finished frame is the one at the next idle.
+        if (this.revealDetail()) return;
+        finish(false);
       };
       const onRemove = () => finish(false);
       const deadline = window.setTimeout(() => finish(true), timeoutMs);
@@ -403,6 +442,8 @@ export class MapScene {
     const previous = this.settings;
     this.settings = next;
     const map = this.mapInstance;
+    if (next.lineColor !== previous.lineColor || next.lineWidth !== previous.lineWidth) this.live.setLine(next.lineColor, next.lineWidth);
+    if (next.projection !== previous.projection) this.live.setGlobe(next.projection === 'globe');
 
     // Compared with the style on screen rather than the last request, so a style whose download failed is tried
     // again on the next settings change. The current style keeps drawing while the new one downloads.
@@ -410,15 +451,13 @@ export class MapScene {
       const base = await loadBaseStyleOrClassic(next.style);
       if (this.destroyed) return;
       if (base.id !== this.base.id) {
-        this.ready = false;
-        this.base = base;
-        this.atlas ??= base.atlas;
-        this.backdrop.setColors(base.palette);
-        const loaded = map.once('style.load');
-        map.setStyle(this.composeCurrentStyle(), { diff: false });
-        // destroy() during the swap must not leave setSettings callers waiting forever.
-        await Promise.race([loaded, map.once('remove')]);
-        if (!this.destroyed) this.onStyleLoad();
+        try {
+          await this.swapStyle(base);
+        } catch (error) {
+          if (this.destroyed || base.id === 'classic') throw error;
+          console.warn(`map style "${base.id}" could not be shown, using the offline style`, error);
+          await this.swapStyle(await loadBaseStyle('classic'));
+        }
         return;
       }
     }
@@ -440,10 +479,28 @@ export class MapScene {
     }
     if (next.pointColor !== previous.pointColor) applyPointColor(map, next);
     if (next.showLabels !== previous.showLabels) applyLabelVisibility(map, next);
+    if (next.labelLanguage !== previous.labelLanguage) {
+      applyLabelLanguage(map, base.style.layers, next.labelLanguage);
+      if (this.detail && (this.detailState === 'added' || this.detailState === 'shown')) applyLabelLanguage(map, this.detail.DETAIL_LAYERS, next.labelLanguage);
+    }
     if (next.countryFill !== previous.countryFill || next.countryFillColor !== previous.countryFillColor) {
       applyCountryFill(map, base, next);
       this.syncCountries();
     }
+  }
+
+  /** Replaces the style on the map; rejects when the new one is refused or never loads. */
+  private async swapStyle(base: BaseStyle): Promise<void> {
+    const map = this.mapInstance;
+    this.ready = false;
+    this.base = base;
+    this.atlas ??= base.atlas;
+    this.backdrop.setColors(base.palette);
+    const loaded = styleLoaded(map, { timeoutMs: STARTUP_TIMEOUT_MS, paused: tabHidden });
+    map.setStyle(this.composeCurrentStyle(), { diff: false });
+    // destroy() during the swap must not leave setSettings callers waiting.
+    await Promise.race([loaded, map.once('remove')]);
+    if (!this.destroyed) this.onStyleLoad();
   }
 
   private composeCurrentStyle() {
@@ -462,6 +519,8 @@ export class MapScene {
 
   private onStyleLoad(): void {
     const map = this.mapInstance;
+    map.addLayer(this.live.tipLayer, LAYER.stopPoints);
+    map.addLayer(this.live.vehicleLayer, LAYER.stopPhotos);
     map.addLayer(this.backdrop);
     this.routeSource = map.getSource<GeoJSONSource>(ROUTE_SOURCE) ?? null;
     this.trailSource = map.getSource<GeoJSONSource>(TRAIL_SOURCE) ?? null;
@@ -469,18 +528,23 @@ export class MapScene {
     this.stopsSource = map.getSource<GeoJSONSource>(STOPS_SOURCE) ?? null;
     this.photosSource = map.getSource<GeoJSONSource>(PHOTOS_SOURCE) ?? null;
 
-    // A new style starts without feature state, paint overrides or trail pieces.
+    // A new style starts without feature state, trail pieces, close-up layers or anything on its way to the live source.
     this.appliedDone.fill(-1);
     this.appliedVisited.clear();
-    this.appliedShadowDrift = 0;
     this.appliedActiveLeg = -2;
     this.trailPath = null;
     this.trailChunks = 0;
+    this.liveInFlight = false;
+    this.liveDirty = false;
+    this.liveSent.path = null;
+    this.liveLanded.path = null;
+    this.detailState = 'off';
     this.ready = true;
 
     if (this.styledRevision !== this.dataRevision) this.pushFilmData(true);
     else this.syncProgress(false);
     this.syncCountries();
+    this.syncDetail();
   }
 
   // ---- film data ------------------------------------------------------------------------------
@@ -589,6 +653,7 @@ export class MapScene {
     const vehicle = frame ? frame.vehicle : null;
     const showVehicle = vehicle !== null && vehicle.kind !== 'none';
     let liveChanged = false;
+    let overlayChanged = false;
 
     if (activeLeg !== this.appliedActiveLeg) {
       this.appliedActiveLeg = activeLeg;
@@ -597,8 +662,8 @@ export class MapScene {
       if (activeLeg < 0) this.syncTrail(null, 0, 0);
       liveChanged = true;
     }
-    const vehiclePosition = this.vehiclePosition;
-    const vehicleMoved = showVehicle && (vehiclePosition[0] !== vehicle.lngLat[0] || vehiclePosition[1] !== vehicle.lngLat[1]);
+    const drawn = this.live.vehicle;
+    const vehicleMoved = showVehicle && (drawn.lngLat[0] !== vehicle.lngLat[0] || drawn.lngLat[1] !== vehicle.lngLat[1]);
     if (activeLeg >= 0 && (activeProgress !== this.appliedActiveProgress || vehicleMoved)) {
       this.appliedActiveProgress = activeProgress;
       const path = this.legPaths[activeLeg];
@@ -610,35 +675,24 @@ export class MapScene {
       liveChanged = true;
     }
     const showLine = this.partial.coordinates.length >= 2;
-
-    if (showVehicle) {
-      const properties = this.vehicleProperties;
-      const icon = VEHICLE_IMAGE_ID[vehicle.kind];
-      const altitude = Math.min(Math.max(vehicle.altitude, 0), 1);
-      // Icons lie flat on the map, so a tilted camera squashes them; they grow a little to stay readable.
-      const tiltBoost = 1 + PITCH_BOOST * (1 - Math.cos((this.camera.pitch * Math.PI) / 180));
-      const size = (1 + (MAX_ALTITUDE_SCALE - 1) * altitude) * tiltBoost;
-      if (vehicleMoved || !this.appliedVehicle || properties.bearing !== vehicle.bearing || properties.icon !== icon || properties.size !== size) {
-        vehiclePosition[0] = vehicle.lngLat[0];
-        vehiclePosition[1] = vehicle.lngLat[1];
-        properties.icon = icon;
-        properties.shadow = VEHICLE_SHADOW_IMAGE_ID[vehicle.kind];
-        properties.bearing = vehicle.bearing;
-        properties.size = size;
-        properties.shadowSize = (1 + 0.2 * altitude) * tiltBoost;
-        properties.shadowOpacity = 0.55 - 0.25 * altitude;
-        liveChanged = true;
-      }
-      const drift = Math.round(altitude * SHADOW_DRIFT * 2) / 2;
-      if (drift !== this.appliedShadowDrift) {
-        this.appliedShadowDrift = drift;
-        map.setPaintProperty(LAYER.vehicleShadow, 'icon-translate', [drift * 0.6, drift], SKIP_VALIDATION);
-      }
-    }
-    if (showVehicle !== this.appliedVehicle || showLine !== this.appliedLiveLine) {
-      this.appliedVehicle = showVehicle;
+    if (showLine !== this.appliedLiveLine) {
       this.appliedLiveLine = showLine;
       liveChanged = true;
+    }
+
+    // The vehicle never goes through the map's worker: the overlay draws it in the frame the camera moves in.
+    if (showVehicle) {
+      if (vehicleMoved || drawn.kind !== vehicle.kind || drawn.bearing !== vehicle.bearing || drawn.altitude !== vehicle.altitude) {
+        drawn.kind = vehicle.kind as DrawableVehicle;
+        drawn.lngLat[0] = vehicle.lngLat[0];
+        drawn.lngLat[1] = vehicle.lngLat[1];
+        drawn.bearing = vehicle.bearing;
+        drawn.altitude = vehicle.altitude;
+        overlayChanged = true;
+      }
+    } else if (drawn.kind !== null) {
+      drawn.kind = null;
+      overlayChanged = true;
     }
 
     if (liveChanged) {
@@ -646,9 +700,54 @@ export class MapScene {
       features.length = 0;
       if (activeLeg >= 0 && this.overlapFeature.geometry.coordinates.length >= 2) features.push(this.overlapFeature);
       if (showLine) features.push(this.lineFeature);
-      if (showVehicle) features.push(this.vehicleFeature);
-      this.liveSource?.setData(this.liveData);
+      this.liveDirty = true;
     }
+    this.flushLive();
+    this.syncTipPatch();
+    // The camera may be standing still while the vehicle or the tip moves.
+    if (liveChanged || overlayChanged) map.triggerRepaint();
+  }
+
+  /**
+   * Hands the live line to the map, one version at a time: while one is on its way through the worker the next
+   * waits, so it is always known exactly how far the line on screen reaches and the overlay can draw the rest.
+   */
+  private flushLive(): void {
+    if (!this.liveSettled() || !this.liveDirty) return;
+    this.liveDirty = false;
+    this.liveInFlight = true;
+    const sent = this.liveSent;
+    const partial = this.partial;
+    sent.path = this.appliedLiveLine ? this.legPaths[this.appliedActiveLeg] : null;
+    sent.vertex = partial.lastVertex;
+    sent.distance = partial.distance;
+    sent.tip[0] = partial.tip[0];
+    sent.tip[1] = partial.tip[1];
+    this.liveSource?.setData(this.liveData);
+  }
+
+  /** Moves the live line along after something that may have brought it on screen. True when nothing is left on its way. */
+  private advanceLive(): boolean {
+    this.flushLive();
+    this.syncTipPatch();
+    return !this.liveInFlight;
+  }
+
+  /** True when everything handed to the live source is on screen; notices the moment the map has caught up. */
+  private liveSettled(): boolean {
+    if (this.liveInFlight && this.ready && this.mapInstance.isSourceLoaded(LIVE_SOURCE)) {
+      this.liveInFlight = false;
+      copyMark(this.liveSent, this.liveLanded);
+    }
+    return !this.liveInFlight;
+  }
+
+  /** Tells the overlay which stretch of the active leg the map's own line is still missing. */
+  private syncTipPatch(): void {
+    const upToDate = !this.liveInFlight && !this.liveDirty;
+    // Dashes are laid out along the whole line by the map; a stretch drawn apart from it could not continue them.
+    const wanted = this.appliedLiveLine && !upToDate && this.settings.lineStyle !== 'dashed';
+    planTipPatch(this.live.patch, wanted ? this.legPaths[this.appliedActiveLeg] : null, this.partial, this.liveLanded);
   }
 
   /**
@@ -746,7 +845,7 @@ export class MapScene {
 
   /** Called by MapLibre for any icon the style references but does not have yet. */
   private readonly resolveImage = (imageId: string): void | Promise<void> => {
-    const known = this.images.get(imageId) ?? renderVehicleImage(imageId, this.mapInstance.getPixelRatio());
+    const known = this.images.get(imageId);
     if (known) {
       this.addImage(imageId, known);
       return;
@@ -807,4 +906,69 @@ export class MapScene {
   private readonly handleMoveStart = (): void => {
     if (!this.applyingCamera) this.cameraApplied = false;
   };
+
+  private readonly handleSourceData = (event: MapSourceDataEvent): void => {
+    if (event.sourceId === LIVE_SOURCE) {
+      // The `metadata` event comes just before the one that starts the tiles reloading; the source looks loaded for
+      // that instant although nothing new is on screen yet.
+      if (this.liveInFlight && event.sourceDataType !== 'metadata') this.advanceLive();
+    } else if (event.sourceId === CLASSIC_DETAIL_SOURCE) {
+      this.revealDetail();
+    }
+  };
+
+  private readonly handleError = (event: ErrorEvent & { sourceId?: string }): void => {
+    console.warn('map error:', event.error?.message ?? event);
+    // Removing a source from inside its own event would pull it out from under MapLibre's dispatch.
+    if (event.sourceId === CLASSIC_DETAIL_SOURCE) queueMicrotask(() => this.dropDetail());
+  };
+
+  // ---- classic close-up -----------------------------------------------------------------------
+
+  /**
+   * The classic style is drawn from a bundled world atlas that turns coarse when the camera gets close. The first
+   * time it does, coastlines, borders, roads and place names are layered on from vector tiles. Until then, and
+   * whenever those tiles cannot be reached, the atlas is the whole map.
+   */
+  private readonly syncDetail = (): void => {
+    // Tiles kept from an earlier visit raise no event when the camera returns to them.
+    if (this.detailState === 'added') this.revealDetail();
+    if (this.detailState !== 'off' || !this.ready || this.base.id !== 'classic') return;
+    if (this.mapInstance.getZoom() < CLASSIC_DETAIL_MIN_ZOOM || performance.now() < this.detailRetryAt) return;
+    this.detailState = 'loading';
+    const style = this.base;
+    // Loaded on demand so a film that never zooms in costs neither the code nor a single request.
+    this.detailTask = import('./classicDetail')
+      .then((detail) => {
+        this.detail = detail;
+        if (this.destroyed || !this.ready || this.base !== style || this.detailState !== 'loading') return;
+        detail.addClassicDetail(this.mapInstance, this.settings.labelLanguage);
+        this.detailState = 'added';
+      })
+      .catch((error: unknown) => {
+        console.warn('close-up map detail is unavailable; the classic style stays as it is', error);
+        this.dropDetail();
+      })
+      .finally(() => {
+        this.detailTask = null;
+        if (!this.destroyed) this.mapInstance.triggerRepaint();
+      });
+  };
+
+  /** Lets the close-up land cover the atlas once its tiles for the view have arrived. True when it just did. */
+  private revealDetail(): boolean {
+    if (this.detailState !== 'added' || !this.detail || !this.ready) return false;
+    const map = this.mapInstance;
+    if (map.getZoom() < CLASSIC_DETAIL_MIN_ZOOM || !map.isSourceLoaded(CLASSIC_DETAIL_SOURCE)) return false;
+    this.detail.revealClassicDetail(map, this.base.palette.visitedOpacity);
+    this.detailState = 'shown';
+    return true;
+  }
+
+  private dropDetail(): void {
+    this.detailRetryAt = performance.now() + DETAIL_RETRY_MS;
+    const shown = this.detailState === 'added' || this.detailState === 'shown';
+    this.detailState = 'off';
+    if (shown && this.detail && this.ready && !this.destroyed) this.detail.removeClassicDetail(this.mapInstance, this.base.palette.visitedOpacity);
+  }
 }

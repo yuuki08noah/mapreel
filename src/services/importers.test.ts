@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { importTrack } from './importers';
+import { fitWithin, importTrack } from './importers';
 
 const fetchMock = vi.fn<typeof fetch>();
 
@@ -68,5 +68,24 @@ describe('importTrack', () => {
   it('explains what is wrong with a file it cannot use', async () => {
     await expect(importTrack(new File(['{ "type": "FeatureCollection", "features": [] }'], 'empty.geojson'))).rejects.toThrow('파일에 경로나 지점이 없습니다.');
     await expect(importTrack(new File(['{ broken'], 'broken.geojson'))).rejects.toThrow(/GeoJSON/);
+  });
+
+  it('refuses a file too large to parse without reading it', async () => {
+    const oversized = new File([new Uint8Array(25 * 1024 * 1024 + 1)], 'year.gpx');
+    const readText = vi.spyOn(oversized, 'text');
+    await expect(importTrack(oversized)).rejects.toThrow('파일이 너무 큽니다. 25MB 이하인 파일을 사용하세요.');
+    expect(readText).not.toHaveBeenCalled();
+  });
+});
+
+describe('fitWithin', () => {
+  it('scales the longest edge down to the limit and keeps the proportions', () => {
+    expect(fitWithin(4032, 3024, 2560)).toEqual({ width: 2560, height: 1920 });
+    expect(fitWithin(3024, 4032, 2560)).toEqual({ width: 1920, height: 2560 });
+  });
+
+  it('never enlarges and never collapses an edge to nothing', () => {
+    expect(fitWithin(800, 600, 2560)).toEqual({ width: 800, height: 600 });
+    expect(fitWithin(12_000, 3, 512)).toEqual({ width: 512, height: 1 });
   });
 });

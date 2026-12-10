@@ -136,7 +136,10 @@
   background: var(--color-accent);
 }
 
+/* Positioned so absolutely placed descendants (screen-reader-only text) scroll and clip with the panel instead of
+   stretching the page below the editor. */
 .sidebar__body {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -247,6 +250,12 @@
   font-size: var(--text-sm);
 }
 
+/* Results of the previous text while the next search runs: kept so the list does not jump, but not pickable. */
+.place-search__results[data-stale] {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
 /* ---- route panel: stops and legs ------------------------------------------------------------------------------ */
 
 .stop-list {
@@ -351,19 +360,12 @@
   line-height: 1;
 }
 
-.stop-row__photos {
+.stop-row__busy {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-xs);
-  color: var(--color-fg-muted);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
-.stop-row__photos img {
-  border-radius: var(--space-xs);
-  object-fit: cover;
+  display: grid;
+  place-items: center;
+  width: var(--ui-control-height, 32px);
+  height: var(--ui-control-height, 32px);
 }
 
 .stop-row .ui-icon-btn {
@@ -382,6 +384,92 @@
   .stop-row .ui-icon-btn {
     opacity: 1;
   }
+}
+
+.stop-row .ui-icon-btn:disabled {
+  opacity: 0.35;
+}
+
+.stop-photos {
+  position: relative;
+  padding: var(--space-2xs) var(--space-xs) var(--space-sm) 52px;
+}
+
+/* Carries the leg row's spine past the photos. */
+.stop-list__item:not(:last-child) .stop-photos::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  bottom: 0;
+  left: 39px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--color-accent);
+}
+
+.stop-list__items[data-dragging] .stop-photos::before {
+  visibility: hidden;
+}
+
+.stop-photos__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+
+.stop-photos__thumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-3);
+  color: var(--color-fg-faint);
+  cursor: pointer;
+}
+
+.stop-photos__thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.stop-photos__thumb[aria-pressed='true'] {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+/* The first photo is the one pinned on the map; worth saying only when there is an order to speak of. */
+.stop-photos__list li:first-child:not(:only-child) .stop-photos__thumb::after {
+  content: '지도';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--color-scrim);
+  color: var(--color-fg);
+  font-size: 10px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.stop-photos__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  margin-top: var(--space-xs);
+}
+
+.stop-photos__position {
+  min-width: 3em;
+  color: var(--color-fg-muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
 }
 
 /* The leg row carries the route "spine": a line that runs from one stop badge to the next. */
@@ -456,6 +544,63 @@
 
 .leg-row__warning:hover {
   background: var(--color-surface-3);
+}
+
+.leg-row__draw {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-fg-faint);
+  cursor: pointer;
+}
+
+.leg-row__draw:hover {
+  background: var(--color-surface-3);
+  color: var(--color-fg);
+}
+
+.leg-row__draw[aria-pressed='true'] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
+}
+
+/* A hand-drawn leg says so on a line of its own (the controls already fill the row) and its spine turns into pen strokes. */
+.leg-row[data-drawn] {
+  flex-wrap: wrap;
+  row-gap: var(--space-2xs);
+  height: auto;
+  padding-top: var(--space-xs);
+  padding-bottom: var(--space-sm);
+}
+
+.leg-row[data-drawn]::before {
+  background: repeating-linear-gradient(to bottom, var(--color-accent) 0 5px, transparent 5px 8px);
+}
+
+.leg-row__drawn {
+  display: flex;
+  width: 100%;
+  padding-left: var(--space-sm);
+}
+
+.leg-row__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 20px;
+  padding: 0 var(--space-sm) 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .menu-picker {
@@ -699,6 +844,11 @@
   pointer-events: none;
 }
 
+/* Stats, logo and captions would sit on the map being drawn on. */
+.stage__frame[data-mode='draw'] .stage__overlay {
+  visibility: hidden;
+}
+
 .stage__error {
   position: absolute;
   top: var(--space-md);
@@ -732,6 +882,8 @@
   border-radius: var(--radius-pill);
   background: var(--color-scrim);
   font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   translate: -50% 0;
   pointer-events: none;
@@ -911,11 +1063,180 @@
   display: none;
 }
 
+/* ---- stage tools: stop grips and the hand-drawn route ---------------------------------------------------------- */
+
+.stage__tools {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Only the grips take the pointer; everywhere else the map underneath stays live.
+   touch-action sits on the root because browsers ignore it on SVG shapes: without it a finger dragging a grip is
+   taken over as a scroll after a few pixels. The map below handles its own touches, so nothing else changes. */
+.stop-handles {
+  pointer-events: none;
+  touch-action: none;
+}
+
+.stop-handles__grip {
+  fill: transparent;
+  pointer-events: all;
+  cursor: grab;
+}
+
+.stop-handles[data-dragging] .stop-handles__grip {
+  cursor: grabbing;
+}
+
+.stop-handles__preview line {
+  stroke: var(--color-fg);
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+
+.stop-handles__preview circle {
+  fill: var(--color-accent);
+  stroke: var(--color-fg);
+  stroke-width: 3;
+}
+
+.draw-layer {
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.draw-layer[data-panning] {
+  pointer-events: none;
+}
+
+.draw-layer__casing,
+.draw-layer__line,
+.draw-layer__dots {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.draw-layer__casing {
+  stroke: var(--color-fg);
+  stroke-width: 7;
+}
+
+.draw-layer__line {
+  stroke: var(--draw-color);
+  stroke-width: 4;
+}
+
+.draw-layer__stroke {
+  opacity: 0.85;
+}
+
+.draw-layer__dots {
+  stroke: var(--color-fg);
+  stroke-width: 9;
+}
+
+.draw-layer__closing {
+  stroke: var(--color-fg);
+  stroke-width: 2;
+  stroke-dasharray: 1 7;
+  stroke-linecap: round;
+  opacity: 0.8;
+}
+
+.draw-layer__rubber {
+  stroke: var(--draw-color);
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
+}
+
+.draw-layer__end circle {
+  fill: var(--color-surface);
+  stroke: var(--color-fg);
+  stroke-width: 3;
+}
+
+.draw-layer__end[data-destination] circle {
+  fill: var(--color-accent);
+}
+
+.draw-layer__end text {
+  fill: var(--color-fg);
+  stroke: var(--color-scrim);
+  stroke-width: 3px;
+  paint-order: stroke;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.draw-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: 56px;
+  padding: 0 var(--space-lg);
+  border-top: var(--rule);
+  background: var(--color-surface);
+}
+
+.draw-bar__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  min-width: 0;
+  margin-right: auto;
+  color: var(--color-accent-hover);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.draw-bar__title .ui-icon {
+  flex: none;
+}
+
+.draw-bar__route {
+  overflow: hidden;
+  color: var(--color-fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.draw-bar .ui-btn {
+  flex: none;
+}
+
+.draw-bar__pan[aria-pressed='true'] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
+}
+
 /* ---- narrow screens: stage on top, the sidebar becomes a bottom sheet ------------------------------------------ */
 
+.sidebar__head {
+  flex: none;
+}
+
+.sidebar__grip {
+  display: none;
+}
+
 @media (max-width: 899px) {
+  /* 96px below is the top bar plus the transport, both 48px in this layout. */
   .editor {
-    grid-template: 'top' auto 'stage' auto 'side' minmax(0, 1fr) / minmax(0, 1fr);
+    grid-template: 'top' auto 'stage' minmax(0, 1fr) 'side' auto / minmax(0, 1fr);
+    /* Grip and tab row stay in sight. */
+    --sheet-peek: calc(69px + env(safe-area-inset-bottom));
+    /* The stage at full width, but never more than 44% of the screen: the default leaves the rest to the sheet. */
+    --sheet-half: max(100dvh - 96px - min(100vw / var(--film-ratio), 44dvh), 30dvh);
+    /* Fully open leaves a strip of map and the transport above the sheet. */
+    --sheet-full: max(100dvh - 96px - 108px, var(--sheet-half));
   }
 
   .topbar {
@@ -941,11 +1262,7 @@
   }
 
   .stage__area {
-    flex: none;
-    width: 100%;
-    max-height: 44dvh;
     padding: 0;
-    aspect-ratio: var(--film-aspect);
   }
 
   .stage__frame {
@@ -953,19 +1270,88 @@
     box-shadow: none;
   }
 
-  .transport {
+  .transport,
+  .draw-bar {
     gap: var(--space-sm);
     height: 48px;
     padding: 0 var(--space-md);
   }
 
+  .draw-bar {
+    gap: var(--space-xs);
+    padding: 0 var(--space-sm);
+  }
+
+  .draw-bar .ui-btn {
+    padding: 0 var(--space-sm);
+  }
+
+  .draw-bar__label {
+    display: none;
+  }
+
   .sidebar {
+    height: var(--sheet-half);
     border-top: var(--rule);
     border-right: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     padding-bottom: env(safe-area-inset-bottom);
+    transition: height var(--dur-med) var(--ease-out);
+  }
+
+  .sidebar[data-sheet='collapsed'] {
+    height: var(--sheet-peek);
+  }
+
+  .sidebar[data-sheet='full'] {
+    height: var(--sheet-full);
+  }
+
+  /* While a leg is drawn the map takes the full width and the sheet whatever is left under it. */
+  .editor[data-drawing] .sidebar {
+    height: max(var(--sheet-peek), 100dvh - 96px - 100vw / var(--film-ratio));
+  }
+
+  .sidebar[data-dragging] {
+    transition: none;
+  }
+
+  .sidebar__head {
+    touch-action: none;
+  }
+
+  .sidebar__grip {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    background: transparent;
+    cursor: grab;
+  }
+
+  .sidebar__grip::before {
+    content: '';
+    width: 36px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-border-strong);
   }
 
   .sidebar__tabs {
     padding: 0 var(--space-xs);
+  }
+
+  .sidebar__tab {
+    height: 44px;
+    padding: 0 var(--space-xs);
+  }
+
+  /* Hidden only once the sheet has finished closing, and out of the tab order while it is closed. */
+  .sidebar[data-sheet='collapsed'] .sidebar__body {
+    visibility: hidden;
+    transition: visibility 0s var(--dur-med);
   }
 }

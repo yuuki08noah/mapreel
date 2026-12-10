@@ -1,11 +1,11 @@
 // OWNER: editor-core agent (implements). Other UI code only imports `useEditor` and the types below.
 import { create } from 'zustand';
-import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, uid } from '../core/defaults';
+import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, normalizeFilm, uid } from '../core/defaults';
 import type { Film, FilmSettings, Leg, LegStatus, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
 import type { Place } from '../services/geocode';
 import type { ImportedStop } from '../services/importers';
 import { routeLeg } from '../services/routing';
-import { getFilm, getPhoto, saveFilm, savePhotos } from '../storage/db';
+import { deletePhotos, getFilm, getPhoto, saveFilm, savePhotos } from '../storage/db';
 import { distanceKm } from './geo';
 
 export type Tab = 'route' | 'style' | 'timing' | 'titles' | 'export';
@@ -28,8 +28,10 @@ export interface EditorState {
   canRedo: boolean;
   /** Last user-facing error (routing/import), cleared by `dismissError`. */
   error: string | null;
-  /** Why a leg's route is approximate or missing, by leg id. Session-only, never persisted with the film. */
+  /** Why a leg's route is approximate or missing, by leg id. Derived from the legs, never stored on its own. */
   legNotices: Record<string, string>;
+  /** Id of the leg whose route is being drawn by hand on the stage, or null. Session-only. */
+  drawingLegId: string | null;
 
   openFilm(id: string): Promise<void>;
   createFilm(name?: string): Promise<string>;
@@ -38,15 +40,29 @@ export interface EditorState {
 
   /** Inserts a stop (end by default) and (re)routes the affected legs. */
   addPlace(place: Place, at?: number): void;
-  /** Appends imported stops; optional pre-routed geometries for the new legs between them. */
-  addImported(stops: ImportedStop[], legGeometries?: (Stop['lngLat'][] | undefined)[], photos?: PhotoRecord[]): Promise<void>;
+  /** Appends imported stops; optional pre-routed geometries for the new legs between them.
+   *  `session` is the `editorSession()` the import started in: a result that arrives after the film was closed is dropped.
+   *  Resolves to whether the stops were added. */
+  addImported(stops: ImportedStop[], legGeometries?: (Stop['lngLat'][] | undefined)[], photos?: PhotoRecord[], session?: number): Promise<boolean>;
   removeStop(index: number): void;
   moveStop(from: number, to: number): void;
   updateStop(index: number, patch: StopPatch): void;
-  /** Changing `mode` re-routes the leg and resets vehicle to the mode default unless `vehicle` is also given. */
+  /** Changing `mode` re-routes the leg and resets vehicle to the mode default unless `vehicle` is also given.
+   *  On a hand-drawn leg that replaces the drawing with a route. */
   updateLeg(index: number, patch: LegPatch): void;
-  /** Requests the route again after a fallback or failure. Not an undo step. */
+  /** Requests the route again after a fallback or failure. Not an undo step. Hand-drawn legs are left alone. */
   rerouteLeg(index: number): void;
+  /** Enters drawing mode for a leg and leaves preview. */
+  startDrawing(index: number): void;
+  cancelDrawing(): void;
+  /** Replaces a leg's route with a hand-drawn path through `vertices` (the leg's stops are added as endpoints).
+   *  Mode and vehicle stay as they are; the leg is never routed again until its mode changes. One undo step. */
+  drawLeg(index: number, vertices: LngLat[]): void;
+  /** Stores the photos, then appends them to the stop. One undo step. */
+  addStopPhotos(index: number, photos: PhotoRecord[]): Promise<void>;
+  /** Takes a photo off a stop. The stored photo stays, so undo can bring it back. */
+  removeStopPhoto(index: number, photoId: string): void;
+  moveStopPhoto(index: number, from: number, to: number): void;
   setSettings(patch: Partial<FilmSettings>): void;
 
   select(sel: Selection): void;
@@ -65,11 +81,14 @@ export interface EditorState {
 const HISTORY_LIMIT = 100;
 const COALESCE_WINDOW_MS = 400;
 const AUTOSAVE_DELAY_MS = 500;
+const SAVE_RETRY_DELAY_MS = 5000;
+const DRAFT_KEY_PREFIX = 'mapreel:draft:';
 const MAX_CONCURRENT_ROUTES = 3;
 const ROUTE_CACHE_LIMIT = 256;
 
 const FALLBACK_NOTICE = '길을 찾지 못해 직선으로 이었어요';
 const ROUTE_FAILED_NOTICE = '경로를 불러오지 못했어요';
+const SAVE_FAILED_NOTICE = '변경 내용을 저장하지 못했어요';
 
 const NO_PHOTOS: Record<string, PhotoRecord> = {};
 const NO_NOTICES: Record<string, string> = {};
@@ -86,6 +105,7 @@ const CLOSED_SESSION = {
   canRedo: false,
   error: null,
   legNotices: NO_NOTICES,
+  drawingLegId: null,
 } satisfies Partial<EditorState>;
 
 const history = { past: [] as Film[], future: [] as Film[], lastKind: null as string | null, lastAt: 0 };
@@ -115,7 +135,11 @@ function commit(patch: Partial<Film>, kind: string | null, extra?: Partial<Edito
   next.film = film;
   next.canUndo = true;
   next.canRedo = false;
-  if (patch.legs) next.legNotices = noticesFor(film, state.legNotices);
+  if (patch.legs) {
+    next.legNotices = noticesFor(film, state.legNotices);
+    // Drawing mode ends when its leg is no longer there to draw (a stop was removed, the order changed).
+    if (state.drawingLegId && next.drawingLegId === undefined && !film.legs.some((leg) => leg.id === state.drawingLegId)) next.drawingLegId = null;
+  }
   useEditor.setState(next);
   if (patch.legs) syncRouting();
   scheduleSave();
@@ -128,17 +152,21 @@ function restore(film: Film): void {
     film,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
-    selection: clampSelection(state.selection, film),
+    selection: state.film ? followSelection(state.selection, state.film, film) : null,
     legNotices: noticesFor(film, state.legNotices),
+    drawingLegId: film.legs.some((leg) => leg.id === state.drawingLegId) ? state.drawingLegId : null,
   });
   syncRouting();
   scheduleSave();
 }
 
-function clampSelection(selection: Selection, film: Film): Selection {
+/** The same stop or leg in another version of the film, found by id: after an undo an index may point at a different item. */
+function followSelection(selection: Selection, from: Film, to: Film): Selection {
   if (!selection) return null;
-  const count = selection.kind === 'stop' ? film.stops.length : film.legs.length;
-  return selection.index < count ? selection : null;
+  const selectedId = (selection.kind === 'stop' ? from.stops : from.legs)[selection.index]?.id;
+  const index = selectedId === undefined ? -1 : (selection.kind === 'stop' ? to.stops : to.legs).findIndex((item) => item.id === selectedId);
+  if (index < 0) return null;
+  return index === selection.index ? selection : { kind: selection.kind, index };
 }
 
 function differs<T extends object>(target: T, patch: Partial<T>): boolean {
@@ -147,40 +175,115 @@ function differs<T extends object>(target: T, patch: Partial<T>): boolean {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-let unsaved = false;
+/** Latest version of a film that IndexedDB has not confirmed yet. Held here, not in the store, so it outlives closing the film. */
+let unsavedFilm: Film | null = null;
+/** Version whose write is in flight, so a second flush does not write it twice. */
+let writingFilm: Film | null = null;
 let pendingSave: Promise<void> = Promise.resolve();
 
+function draftStorage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** Synchronous copy for the moments IndexedDB cannot be trusted to finish: page unload and a failed write. */
+function keepDraft(film: Film): void {
+  try {
+    draftStorage()?.setItem(DRAFT_KEY_PREFIX + film.id, JSON.stringify(film));
+  } catch (error) {
+    console.warn('Could not keep a draft of the film', error);
+  }
+}
+
+function discardDraft(filmId: string): void {
+  try {
+    draftStorage()?.removeItem(DRAFT_KEY_PREFIX + filmId);
+  } catch {
+    // Storage is unavailable, so there is no draft to discard either.
+  }
+}
+
+/** The draft of a film when it holds edits newer than what IndexedDB has; stale and unreadable drafts are dropped. */
+function takeNewerDraft(stored: Film): Film | null {
+  const key = DRAFT_KEY_PREFIX + stored.id;
+  try {
+    const text = draftStorage()?.getItem(key);
+    if (!text) return null;
+    const draft = JSON.parse(text) as Film;
+    if (draft.id === stored.id && draft.updatedAt > stored.updatedAt && Array.isArray(draft.stops) && Array.isArray(draft.legs)) return normalizeFilm(draft);
+  } catch (error) {
+    console.warn('Could not read the film draft', error);
+  }
+  discardDraft(stored.id);
+  return null;
+}
+
 function scheduleSave(): void {
-  unsaved = true;
+  unsavedFilm = useEditor.getState().film;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, AUTOSAVE_DELAY_MS);
 }
 
 function flushSave(): void {
   clearTimeout(saveTimer);
-  if (!unsaved) return;
-  unsaved = false;
-  const film = useEditor.getState().film;
-  if (!film) return;
+  const film = unsavedFilm;
+  if (!film || film === writingFilm) return;
+  writingFilm = film;
   // Started synchronously (not chained) so a flush during page unload still opens its transaction.
-  const write = saveFilm(film).catch((error: unknown) => {
-    console.error('Autosave failed', error);
-    useEditor.setState({ error: '변경 내용을 저장하지 못했어요' });
-  });
+  const write = saveFilm(film).then(
+    () => {
+      if (writingFilm === film) writingFilm = null;
+      // A newer edit made while this one was being written stays unsaved until its own write lands.
+      if (unsavedFilm === film) unsavedFilm = null;
+      if (!unsavedFilm || unsavedFilm.id !== film.id) discardDraft(film.id);
+    },
+    (error: unknown) => {
+      console.error('Autosave failed', error);
+      if (writingFilm === film) writingFilm = null;
+      // Another film may have been opened and edited since; the failed version must stay recoverable either way.
+      keepDraft(unsavedFilm?.id === film.id ? unsavedFilm : film);
+      if (useEditor.getState().film?.id === film.id) useEditor.setState({ error: SAVE_FAILED_NOTICE });
+      if (unsavedFilm) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(flushSave, SAVE_RETRY_DELAY_MS);
+      }
+    },
+  );
   pendingSave = Promise.all([pendingSave, write]).then(() => undefined);
 }
 
-/** Flushes the debounced autosave and resolves once the open film is written. The library awaits it before listing. */
+/** Flushes the debounced autosave and resolves once the writes settle, whether or not they succeeded. The library awaits it before listing. */
 export function whenSaved(): Promise<void> {
   flushSave();
   return pendingSave;
 }
 
+/** Like `whenSaved`, and tells how it went: false when the latest version could not be written. It then stays queued
+ *  for a retry and is kept as a draft, so callers can warn before the user leaves. */
+export function saveNow(): Promise<boolean> {
+  flushSave();
+  return pendingSave.then(() => unsavedFilm === null);
+}
+
+/** Changes whenever a film is opened or closed. Async work that will edit the film captures it first and gives up if it moved on. */
+export function editorSession(): number {
+  return sessionToken;
+}
+
+/** The page may be discarded before IndexedDB commits, so the unsaved version is first copied where a reload can find it. */
+function saveBeforeLeaving(): void {
+  if (unsavedFilm) keepDraft(unsavedFilm);
+  flushSave();
+}
+
 if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', flushSave);
-  window.addEventListener('pagehide', flushSave);
+  window.addEventListener('beforeunload', saveBeforeLeaving);
+  window.addEventListener('pagehide', saveBeforeLeaving);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushSave();
+    if (document.visibilityState === 'hidden') saveBeforeLeaving();
   });
 }
 
@@ -188,8 +291,6 @@ if (typeof window !== 'undefined') {
 if (import.meta.hot) import.meta.hot.accept(() => window.location.reload());
 
 const routeCache = new Map<string, LngLat[]>();
-/** Geometries that are straight-line fallbacks; keyed by identity so notices follow a leg through undo/redo. */
-const fallbackGeometries = new WeakSet<LngLat[]>();
 
 interface RouteJob {
   controller: AbortController;
@@ -225,10 +326,21 @@ function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
   };
 }
 
-/** Drops a leg's route so it is requested again (or served from the session cache). */
+/** Drops a leg's route (and a hand drawing) so it is requested again, or served from the session cache. */
 function unrouted(leg: Leg, from: Stop, to: Stop): Leg {
   const cached = routeCache.get(routeKey(leg.mode, from.lngLat, to.lngLat));
-  return cached ? { ...leg, geometry: cached, status: 'ok' } : { ...leg, geometry: [], status: 'pending' };
+  const next: Leg = cached ? { ...leg, geometry: cached, status: 'ok' } : { ...leg, geometry: [], status: 'pending' };
+  delete next.drawn;
+  delete next.fallback;
+  return next;
+}
+
+/** A hand-drawn leg keeps its path when one of its stops moves; only the ends follow the stops. */
+function reanchored(leg: Leg, from: Stop, to: Stop): Leg {
+  const geometry = leg.geometry.slice();
+  geometry[0] = from.lngLat;
+  geometry[geometry.length - 1] = to.lngLat;
+  return { ...leg, geometry };
 }
 
 /** legs[i] connects stops[i] -> stops[i + 1]; legs whose (from, to) pair survives keep their object. */
@@ -255,7 +367,7 @@ function noticesFor(film: Film, previous: Record<string, string>): Record<string
   let next: Record<string, string> | null = null;
   let count = 0;
   for (const leg of film.legs) {
-    const notice = leg.status === 'error' ? ROUTE_FAILED_NOTICE : fallbackGeometries.has(leg.geometry) ? FALLBACK_NOTICE : null;
+    const notice = leg.status === 'error' ? ROUTE_FAILED_NOTICE : leg.fallback ? FALLBACK_NOTICE : null;
     if (!notice) continue;
     (next ??= {})[leg.id] = notice;
     count++;
@@ -270,14 +382,14 @@ function noticesFor(film: Film, previous: Record<string, string>): Record<string
   return unchanged && previousCount === count ? previous : next;
 }
 
-/** Reconciles the routing queue with the open film: aborts stale requests, queues pending legs. */
+/** Reconciles the routing queue with the open film: aborts stale requests, queues pending legs. Hand-drawn legs are never routed. */
 function syncRouting(): void {
   const film = useEditor.getState().film;
   const pending = new Map<string, string>();
   if (film) {
     for (let index = 0; index < film.legs.length; index++) {
       const leg = film.legs[index];
-      if (leg.status === 'pending') pending.set(leg.id, routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat));
+      if (leg.status === 'pending' && !leg.drawn) pending.set(leg.id, routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat));
     }
   }
   if (pending.size === 0 && inflightRoutes.size === 0 && routeQueue.length === 0) return;
@@ -300,7 +412,7 @@ function pumpRouting(): void {
     if (!film) return;
     const index = film.legs.findIndex((leg) => leg.id === legId);
     const leg = film.legs[index];
-    if (!leg || leg.status !== 'pending') continue;
+    if (!leg || leg.status !== 'pending' || leg.drawn) continue;
     const from = film.stops[index].lngLat;
     const to = film.stops[index + 1].lngLat;
     const key = routeKey(leg.mode, from, to);
@@ -322,18 +434,18 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
   if (inflightRoutes.get(legId)?.controller !== controller) return;
   inflightRoutes.delete(legId);
   if (outcome === 'ok') rememberRoute(key, geometry);
-  if (outcome === 'fallback') fallbackGeometries.add(geometry);
   const status: LegStatus = outcome === 'error' ? 'error' : 'ok';
 
   const routedLegs = new Map<Leg, Leg>();
   const apply = (film: Film): Film => {
     const index = film.legs.findIndex((leg) => leg.id === legId);
     const leg = film.legs[index];
-    if (!leg || leg.status !== 'pending') return film;
+    if (!leg || leg.status !== 'pending' || leg.drawn) return film;
     if (routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat) !== key) return film;
     let routed = routedLegs.get(leg);
     if (!routed) {
       routed = { ...leg, geometry, status };
+      if (outcome === 'fallback') routed.fallback = true;
       routedLegs.set(leg, routed);
     }
     const legs = film.legs.slice();
@@ -403,7 +515,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       set({ error: '영상을 찾을 수 없어요' });
       return;
     }
-    const film = repairFilm(stored);
+    const film = repairFilm(takeNewerDraft(stored) ?? stored);
     set({ film, legNotices: noticesFor(film, NO_NOTICES) });
     syncRouting();
     if (film !== stored) scheduleSave();
@@ -443,12 +555,18 @@ export const useEditor = create<EditorState>()((set, get) => ({
     commit({ stops, legs: rebuildLegs(stops, film.legs) }, null, { selection: { kind: 'stop', index } });
   },
 
-  async addImported(imported, legGeometries, photos) {
-    const token = sessionToken;
-    if (!get().film || imported.length === 0) return;
-    if (photos && photos.length > 0) await savePhotos(photos);
+  async addImported(imported, legGeometries, photos, session = sessionToken) {
+    if (session !== sessionToken || !get().film || imported.length === 0) return false;
+    if (photos && photos.length > 0) {
+      await savePhotos(photos);
+      if (session !== sessionToken) {
+        // The film was closed while the photos were being stored: nothing will ever reference them.
+        void deletePhotos(photos.map((photo) => photo.id)).catch((error: unknown) => console.warn('Could not discard photos of a cancelled import', error));
+        return false;
+      }
+    }
     const film = get().film;
-    if (!film || token !== sessionToken) return;
+    if (!film) return false;
 
     const existingCount = film.stops.length;
     const stops = film.stops.slice();
@@ -468,6 +586,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
       extra.photos = nextPhotos;
     }
     commit({ stops, legs }, null, extra);
+    return true;
   },
 
   removeStop(index) {
@@ -505,7 +624,8 @@ export const useEditor = create<EditorState>()((set, get) => ({
     }
     const legs = film.legs.slice();
     for (const legIndex of [index - 1, index]) {
-      if (legs[legIndex]) legs[legIndex] = unrouted(legs[legIndex], stops[legIndex], stops[legIndex + 1]);
+      const leg = legs[legIndex];
+      if (leg) legs[legIndex] = (leg.drawn ? reanchored : unrouted)(leg, stops[legIndex], stops[legIndex + 1]);
     }
     commit({ stops, legs }, kind);
   },
@@ -527,13 +647,76 @@ export const useEditor = create<EditorState>()((set, get) => ({
   rerouteLeg(index) {
     const state = get();
     const leg = state.film?.legs[index];
-    if (!state.film || !leg) return;
+    if (!state.film || !leg || leg.drawn) return;
     const legs = state.film.legs.slice();
-    legs[index] = { ...leg, geometry: [], status: 'pending' };
+    const pending: Leg = { ...leg, geometry: [], status: 'pending' };
+    delete pending.fallback;
+    legs[index] = pending;
     const film: Film = { ...state.film, legs };
     set({ film, legNotices: noticesFor(film, state.legNotices) });
     syncRouting();
     scheduleSave();
+  },
+
+  startDrawing(index) {
+    const leg = get().film?.legs[index];
+    if (!leg) return;
+    set({ drawingLegId: leg.id, selection: { kind: 'leg', index }, playing: false, previewing: false, time: 0 });
+  },
+
+  cancelDrawing() {
+    if (get().drawingLegId !== null) set({ drawingLegId: null });
+  },
+
+  drawLeg(index, vertices) {
+    const { film, drawingLegId } = get();
+    const leg = film?.legs[index];
+    if (!film || !leg) return;
+    const drawn: Leg = { ...leg, geometry: [film.stops[index].lngLat, ...vertices, film.stops[index + 1].lngLat], status: 'ok', drawn: true };
+    delete drawn.fallback;
+    const legs = film.legs.slice();
+    legs[index] = drawn;
+    commit({ legs }, null, drawingLegId === leg.id ? { drawingLegId: null } : undefined);
+  },
+
+  async addStopPhotos(index, added) {
+    const session = sessionToken;
+    const stopId = get().film?.stops[index]?.id;
+    if (stopId === undefined || added.length === 0) return;
+    await savePhotos(added);
+    const film = get().film;
+    const stopIndex = film && session === sessionToken ? film.stops.findIndex((stop) => stop.id === stopId) : -1;
+    if (!film || stopIndex < 0) {
+      // The stop went away while the photos were being stored: nothing will ever reference them.
+      void deletePhotos(added.map((photo) => photo.id)).catch((error: unknown) => console.warn('Could not discard photos of a removed stop', error));
+      return;
+    }
+    const stop = film.stops[stopIndex];
+    const stops = film.stops.slice();
+    stops[stopIndex] = { ...stop, photoIds: [...stop.photoIds, ...added.map((photo) => photo.id)] };
+    const photos = { ...get().photos };
+    for (const photo of added) photos[photo.id] = photo;
+    commit({ stops }, null, { photos });
+  },
+
+  removeStopPhoto(index, photoId) {
+    const film = get().film;
+    const stop = film?.stops[index];
+    if (!film || !stop || !stop.photoIds.includes(photoId)) return;
+    const stops = film.stops.slice();
+    stops[index] = { ...stop, photoIds: stop.photoIds.filter((id) => id !== photoId) };
+    commit({ stops }, null);
+  },
+
+  moveStopPhoto(index, from, to) {
+    const film = get().film;
+    const stop = film?.stops[index];
+    if (!film || !stop || from === to || stop.photoIds[from] === undefined || stop.photoIds[to] === undefined) return;
+    const photoIds = stop.photoIds.slice();
+    photoIds.splice(to, 0, photoIds.splice(from, 1)[0]);
+    const stops = film.stops.slice();
+    stops[index] = { ...stop, photoIds };
+    commit({ stops }, null);
   },
 
   setSettings(patch) {
@@ -551,11 +734,11 @@ export const useEditor = create<EditorState>()((set, get) => ({
   },
 
   setPlaying(playing) {
-    set(playing ? { playing, previewing: true } : { playing });
+    set(playing ? { playing, previewing: true, drawingLegId: null } : { playing });
   },
 
   seek(time) {
-    set({ time: Math.max(0, time), previewing: true });
+    set({ time: Math.max(0, time), previewing: true, drawingLegId: null });
   },
 
   stopPreview() {

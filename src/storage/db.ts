@@ -26,7 +26,14 @@ export async function saveFilm(film: Film): Promise<void> {
   await set(film.id, film, filmStore);
 }
 
-/** Also removes the film's photos and audio unless another film still uses them. */
+/** Photo records a film keeps alive: the photos at its stops and its logo. */
+export function filmPhotoIds(film: Film): string[] {
+  const photoIds = film.stops.flatMap((stop) => stop.photoIds);
+  if (film.settings.logoId) photoIds.push(film.settings.logoId);
+  return photoIds;
+}
+
+/** Also removes the film's photos and audio unless another film still uses them. Media is touched only once the film is gone. */
 export async function deleteFilm(id: string): Promise<void> {
   const films = await values<Film>(filmStore);
   await del(id, filmStore);
@@ -37,11 +44,11 @@ export async function deleteFilm(id: string): Promise<void> {
   let audioInUse = false;
   for (const film of films) {
     if (film.id === id) continue;
-    for (const stop of film.stops) for (const photoId of stop.photoIds) photoIdsInUse.add(photoId);
+    for (const photoId of filmPhotoIds(film)) photoIdsInUse.add(photoId);
     audioInUse ||= film.settings.audioId === deleted.settings.audioId;
   }
-  await deletePhotos(deleted.stops.flatMap((stop) => stop.photoIds.filter((photoId) => !photoIdsInUse.has(photoId))));
-  if (deleted.settings.audioId && !audioInUse) await del(deleted.settings.audioId, audioStore);
+  await deletePhotos(filmPhotoIds(deleted).filter((photoId) => !photoIdsInUse.has(photoId)));
+  if (deleted.settings.audioId && !audioInUse) await deleteAudio(deleted.settings.audioId);
 }
 
 export async function savePhotos(photos: PhotoRecord[]): Promise<void> {
@@ -64,6 +71,15 @@ export async function saveAudio(a: AudioRecord): Promise<void> {
 
 export async function getAudio(id: string): Promise<AudioRecord | undefined> {
   return get<AudioRecord>(id, audioStore);
+}
+
+export async function deleteAudio(id: string): Promise<void> {
+  await del(id, audioStore);
+}
+
+export async function isAudioUsedByOtherFilm(audioId: string, filmId: string): Promise<boolean> {
+  const films = await values<Film>(filmStore);
+  return films.some((film) => film.id !== filmId && film.settings.audioId === audioId);
 }
 
 async function decodeThumb(id: string): Promise<ImageBitmap | null> {

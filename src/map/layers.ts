@@ -1,6 +1,7 @@
 import type { FeatureCollection } from 'geojson';
 import type { ExpressionSpecification, LayerSpecification, MapLibreMap, StyleSpecification, SymbolLayerSpecification } from 'maplibre-gl';
 import type { FilmSettings } from '../core/types';
+import { localizedLayer } from './labelLanguage';
 import { PHOTO_MARKER_BOTTOM_GAP } from './photoMarker';
 import {
   COUNTRIES_SOURCE,
@@ -16,7 +17,7 @@ import {
 export const ROUTE_SOURCE = 'route';
 /** Committed pieces of the leg being drawn; grows a piece at a time so long legs are never re-sent whole. */
 export const TRAIL_SOURCE = 'route-trail';
-/** The stretch behind the moving tip plus the vehicle; replaced every frame. */
+/** The stretch behind the moving tip; replaced as it grows. */
 export const LIVE_SOURCE = 'route-live';
 export const STOPS_SOURCE = 'stops';
 export const PHOTOS_SOURCE = 'stop-photos';
@@ -31,8 +32,9 @@ export const LAYER = {
   trailLine: 'route-trail-line',
   liveLine: 'route-live-line',
   stopPoints: 'stop-points',
-  vehicleShadow: 'vehicle-shadow',
-  vehicleIcon: 'vehicle-icon',
+  /** Custom layers, added by the scene after the style loads: they cannot be part of a style document. */
+  liveTip: 'route-live-tip',
+  vehicle: 'vehicle',
   stopPhotos: 'stop-photos',
   stopLabels: 'stop-labels',
   activeStopLabel: 'stop-label-active',
@@ -58,7 +60,6 @@ const isVisited: ExpressionSpecification = ['boolean', ['feature-state', 'visite
 const isReached: ExpressionSpecification = ['<', ['get', 'index'], ['global-state', STATE_REACHED_STOPS]];
 const isActive: ExpressionSpecification = ['==', ['get', 'index'], ['global-state', STATE_ACTIVE_STOP]];
 const isLine: ExpressionSpecification = ['==', ['geometry-type'], 'LineString'];
-const isPoint: ExpressionSpecification = ['==', ['geometry-type'], 'Point'];
 
 export function reliefVisible(base: BaseStyle, settings: FilmSettings): boolean {
   return base.reliefBeforeId !== null && base.palette.relief !== null && (base.reliefAlwaysOn || settings.terrain3d);
@@ -70,6 +71,11 @@ export function countryFillVisible(base: BaseStyle, settings: FilmSettings): boo
 
 function visibility(visible: boolean): 'visible' | 'none' {
   return visible ? 'visible' : 'none';
+}
+
+/** Fill opacity of the country layer: `opacity` for countries marked visited, nothing for the rest. */
+export function visitedFillOpacity(opacity: number): ExpressionSpecification {
+  return ['case', isVisited, opacity, 0];
 }
 
 function casingColor(palette: StylePalette, settings: FilmSettings): string {
@@ -117,13 +123,6 @@ function stopLayers(palette: StylePalette, settings: FilmSettings): LayerSpecifi
     visibility: visibility(settings.showLabels),
   };
   const labelPaint = { 'text-color': palette.label.color, 'text-halo-color': palette.label.halo, 'text-halo-width': 1.7, 'text-halo-blur': 0.4 };
-  const vehicleLayout: SymbolLayerSpecification['layout'] = {
-    'icon-rotate': ['get', 'bearing'],
-    'icon-rotation-alignment': 'map',
-    'icon-pitch-alignment': 'map',
-    'icon-allow-overlap': true,
-    'icon-ignore-placement': true,
-  };
   return [
     {
       id: LAYER.stopPoints,
@@ -136,21 +135,6 @@ function stopLayers(palette: StylePalette, settings: FilmSettings): LayerSpecifi
         'circle-stroke-color': STOP_STROKE,
         'circle-stroke-width': 2,
       },
-    },
-    {
-      id: LAYER.vehicleShadow,
-      type: 'symbol',
-      source: LIVE_SOURCE,
-      filter: isPoint,
-      layout: { ...vehicleLayout, 'icon-image': ['get', 'shadow'], 'icon-size': ['get', 'shadowSize'] },
-      paint: { 'icon-opacity': ['get', 'shadowOpacity'], 'icon-translate-anchor': 'viewport' },
-    },
-    {
-      id: LAYER.vehicleIcon,
-      type: 'symbol',
-      source: LIVE_SOURCE,
-      filter: isPoint,
-      layout: { ...vehicleLayout, 'icon-image': ['get', 'icon'], 'icon-size': ['get', 'size'] },
     },
     {
       id: LAYER.stopPhotos,
@@ -200,10 +184,10 @@ export interface SceneData {
   activeStop: number;
 }
 
-/** The full style handed to MapLibre: basemap + projection, sky, terrain and every route/stop/vehicle layer. */
+/** The full style handed to MapLibre: basemap + projection, sky, terrain and every route and stop layer. */
 export function composeStyle(base: BaseStyle, settings: FilmSettings, data: SceneData): StyleSpecification {
   const { palette } = base;
-  const layers = base.style.layers.slice();
+  const layers = base.style.layers.map((layer) => localizedLayer(layer, settings.labelLanguage));
 
   if (base.countryFillBeforeId !== null) {
     insertBefore(layers, base.countryFillBeforeId, {
@@ -211,7 +195,7 @@ export function composeStyle(base: BaseStyle, settings: FilmSettings, data: Scen
       type: 'fill',
       source: COUNTRIES_SOURCE,
       layout: { visibility: visibility(settings.countryFill) },
-      paint: { 'fill-color': settings.countryFillColor, 'fill-opacity': ['case', isVisited, palette.visitedOpacity, 0] },
+      paint: { 'fill-color': settings.countryFillColor, 'fill-opacity': visitedFillOpacity(palette.visitedOpacity) },
     });
   }
   if (base.reliefBeforeId !== null && palette.relief) {

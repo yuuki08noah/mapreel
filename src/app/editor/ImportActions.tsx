@@ -1,7 +1,7 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { searchPlaces, type Place } from '../../services/geocode';
 import { importPhotos, importTrack, parseGoogleMapsUrl } from '../../services/importers';
-import { useEditor } from '../store';
+import { editorSession, useEditor } from '../store';
 import { Button, Icon } from '../ui';
 import { userMessage } from './labels';
 
@@ -22,12 +22,15 @@ export function ImportActions() {
   const photoInput = useRef<HTMLInputElement>(null);
   const trackInput = useRef<HTMLInputElement>(null);
 
-  /** Runs one import; `task` resolves to the summary shown afterwards. */
-  const run = async (kind: ImportKind, fallbackError: string, task: () => Promise<string>) => {
+  /** Runs one import; `task` resolves to the summary shown afterwards, or to '' when the film it started in is gone. */
+  const run = async (kind: ImportKind, fallbackError: string, task: (session: number) => Promise<string>) => {
+    // Taken before any reading starts: by the time a file is parsed and its places are named, another film may be open.
+    const session = editorSession();
     setBusy(kind);
     setMessage(null);
     try {
-      setMessage({ text: await task(), failed: false });
+      const text = await task(session);
+      if (text) setMessage({ text, failed: false });
     } catch (error) {
       console.error('Import failed', error);
       setMessage({ text: userMessage(error, fallbackError), failed: true });
@@ -46,10 +49,10 @@ export function ImportActions() {
   const importPhotoFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = takeFiles(event);
     if (files.length === 0) return;
-    void run('photos', '사진을 읽지 못했어요', async () => {
+    void run('photos', '사진을 읽지 못했어요', async (session) => {
       const { stops, photos, unplaced } = await importPhotos(files);
       if (stops.length === 0) throw new Error('위치 정보가 있는 사진이 없어서 경로를 만들지 못했어요');
-      await useEditor.getState().addImported(stops, undefined, photos);
+      if (!(await useEditor.getState().addImported(stops, undefined, photos, session))) return '';
       const added = `사진 ${photos.length}장으로 장소 ${stops.length}곳을 추가했어요.`;
       return unplaced.length > 0 ? `${added} 위치 정보가 없는 ${unplaced.length}장은 빠졌어요.` : added;
     });
@@ -58,10 +61,10 @@ export function ImportActions() {
   const importTrackFile = (event: ChangeEvent<HTMLInputElement>) => {
     const [file] = takeFiles(event);
     if (!file) return;
-    void run('track', '파일을 읽지 못했어요', async () => {
+    void run('track', '파일을 읽지 못했어요', async (session) => {
       const { stops, legGeometries } = await importTrack(file);
       if (stops.length === 0) throw new Error('파일에서 경로를 찾지 못했어요');
-      await useEditor.getState().addImported(stops, legGeometries);
+      if (!(await useEditor.getState().addImported(stops, legGeometries, undefined, session))) return '';
       return `장소 ${stops.length}곳을 추가했어요.`;
     });
   };
@@ -70,8 +73,7 @@ export function ImportActions() {
     event.preventDefault();
     const url = link.trim();
     if (!url || busy) return;
-    const filmId = useEditor.getState().film?.id;
-    void run('link', '링크를 읽지 못했어요', async () => {
+    void run('link', '링크를 읽지 못했어요', async (session) => {
       const entries = await parseGoogleMapsUrl(url);
       if (entries.length === 0) throw new Error('링크에서 장소를 찾지 못했어요');
       const notFound: string[] = [];
@@ -80,8 +82,8 @@ export function ImportActions() {
       for (const entry of entries) {
         let place: Place | undefined = entry.lngLat ? { name: entry.name, label: entry.name, lngLat: entry.lngLat } : undefined;
         if (!place) place = (await searchPlaces(entry.name, { lang: 'ko' }).catch(() => []))[0];
+        if (editorSession() !== session) return '';
         const state = useEditor.getState();
-        if (state.film?.id !== filmId) break;
         if (!place) {
           notFound.push(entry.name);
           continue;

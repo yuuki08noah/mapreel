@@ -1,6 +1,7 @@
 import type { Feature, FeatureCollection } from 'geojson';
 import { describe, expect, it } from 'vitest';
 import type { LngLat } from '../core/types';
+import { wrapLongitude } from './geometry';
 import { stopsFromGeoJson } from './trackStops';
 
 /** A west-to-east track along latitude 37, one vertex every 0.01° (~890 m). */
@@ -14,6 +15,47 @@ const point = (name: string, lngLat: LngLat, time?: string): Feature => ({
   geometry: { type: 'Point', coordinates: lngLat },
 });
 const collection = (...features: Feature[]): FeatureCollection => ({ type: 'FeatureCollection', features });
+
+/** Deterministic pseudo-random numbers in [0, 1). */
+function randomSource(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A wandering track that drifts east, with longitudes wrapped to ±180 the way GPS files store them. */
+function wanderingTrack(random: () => number, start: LngLat, vertexCount: number, eastwardDrift: number): LngLat[] {
+  const track: LngLat[] = [];
+  let [longitude, latitude] = start;
+  for (let index = 0; index < vertexCount; index++) {
+    track.push([wrapLongitude(longitude), latitude]);
+    longitude += (random() - 0.5) * 0.006 + eastwardDrift;
+    latitude += (random() - 0.5) * 0.006;
+  }
+  return track;
+}
+
+/** The vertex an exhaustive scan pins a waypoint to: the nearest on a flat map scaled at the waypoint's latitude. */
+function nearestVertexByScan(track: LngLat[], waypoint: LngLat): number {
+  const longitudeScale = Math.cos((waypoint[1] * Math.PI) / 180);
+  let nearest = 0;
+  let nearestDistance = Infinity;
+  track.forEach(([longitude, latitude], index) => {
+    let longitudeOffset = longitude - waypoint[0];
+    if (longitudeOffset > 180) longitudeOffset -= 360;
+    else if (longitudeOffset < -180) longitudeOffset += 360;
+    const distance = (longitudeOffset * longitudeScale) ** 2 + (latitude - waypoint[1]) ** 2;
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearest = index;
+    }
+  });
+  return nearest;
+}
 
 describe('stopsFromGeoJson', () => {
   it('puts an unnamed stop at each end of a track without waypoints', () => {
@@ -104,5 +146,48 @@ describe('stopsFromGeoJson', () => {
   it('finds nothing in a file with only polygons', () => {
     const result = stopsFromGeoJson({ type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 0]]] });
     expect(result).toEqual({ stops: [], legGeometries: [] });
+  });
+
+  it.each([
+    { shape: 'a track at middle latitudes', start: [127, 36] as LngLat, eastwardDrift: 0.0001 },
+    { shape: 'a track that crosses the antimeridian', start: [179.2, -17] as LngLat, eastwardDrift: 0.0002 },
+    { shape: 'a track near the pole', start: [20, 79] as LngLat, eastwardDrift: 0.001 },
+    { shape: 'a track that stays within one small area', start: [-70.6, -33.4] as LngLat, eastwardDrift: 0 },
+  ])('pins waypoints to the same vertices as an exhaustive scan on $shape', ({ start, eastwardDrift }) => {
+    const random = randomSource(20260507);
+    const track = wanderingTrack(random, start, 20_000, eastwardDrift);
+    const waypoints: LngLat[] = [];
+    for (let index = 0; index < 300; index++) {
+      const [longitude, latitude] = track[Math.floor(random() * track.length)];
+      // Most waypoints sit beside the track; every tenth lies far from all of it.
+      const reach = index % 10 === 0 ? 30 : 0.04;
+      waypoints.push([wrapLongitude(longitude + (random() - 0.5) * reach), Math.max(-89, Math.min(89, latitude + (random() - 0.5) * reach))]);
+    }
+    const expectedOrder = waypoints
+      .map((waypoint, index) => ({ name: `waypoint ${index}`, vertex: nearestVertexByScan(track, waypoint) }))
+      .sort((first, second) => first.vertex - second.vertex)
+      .map((pinned) => pinned.name);
+
+    const { stops } = stopsFromGeoJson(collection(line(track), ...waypoints.map((waypoint, index) => point(`waypoint ${index}`, waypoint))));
+    expect(stops.map((stop) => stop.name).filter((name) => name !== '')).toEqual(expectedOrder);
+  });
+
+  it('pins waypoints on a track that runs along a single meridian', () => {
+    const track = Array.from({ length: 2000 }, (_, index): LngLat => [10, 45 + index * 0.001]);
+    const { stops } = stopsFromGeoJson(collection(point('north', [10.3, 46.5]), point('south', [9.8, 45.4]), point('across the world', [-170, 45.9]), line(track)));
+    expect(stops.map((stop) => stop.name)).toEqual(['', 'south', 'across the world', 'north', '']);
+  });
+
+  it('refuses a track with more points than it can process smoothly', () => {
+    const sharedPosition = [127, 37];
+    const oversized = new Array<number[]>(500_001).fill(sharedPosition);
+    expect(() => stopsFromGeoJson({ type: 'LineString', coordinates: oversized })).toThrow('경로가 너무 깁니다');
+    expect(() => stopsFromGeoJson({ type: 'MultiLineString', coordinates: [oversized.slice(0, 250_001), oversized.slice(0, 250_000)] })).toThrow('경로가 너무 깁니다');
+  });
+
+  it('accepts a file at the waypoint limit and refuses one past it', () => {
+    const positions = Array.from({ length: 1001 }, (_, index): LngLat => [index * 0.01, 10]);
+    expect(stopsFromGeoJson({ type: 'MultiPoint', coordinates: positions.slice(0, 1000) }).stops).toHaveLength(1000);
+    expect(() => stopsFromGeoJson({ type: 'MultiPoint', coordinates: positions })).toThrow('지점이 너무 많습니다');
   });
 });

@@ -2,6 +2,7 @@ import type { Feature, FeatureCollection, MultiLineString, MultiPolygon, Point, 
 import type { feature as topojsonFeature, mesh as topojsonMesh } from 'topojson-client';
 import atlasUrl from 'world-atlas/countries-50m.json?url';
 import type { LngLat } from '../core/types';
+import { CountryNamer, type CountryNames } from './countryNames';
 import { unwrapLongitude } from './routeGeometry';
 
 /** ISO 3166-1 numeric -> alpha-2, packed as 3 digits + 2 letters per country. */
@@ -24,7 +25,7 @@ const UNNUMBERED_SHAPES: Record<string, { alpha2: string; labelled: boolean }> =
 };
 
 export type CountryShape = Feature<Polygon | MultiPolygon, { name: string }>;
-export type CountryLabel = Feature<Point, { name: string; minZoom: number; size: number; priority: number }>;
+export type CountryLabel = Feature<Point, CountryNames & { minZoom: number; size: number; priority: number }>;
 
 export interface CountryAtlas {
   /** Country polygons; feature ids are 1-based integers usable with feature-state. */
@@ -64,10 +65,7 @@ async function buildAtlas(): Promise<CountryAtlas> {
   for (let offset = 0; offset < NUMERIC_TO_ALPHA2.length; offset += 5) {
     alpha2ByNumeric.set(NUMERIC_TO_ALPHA2.slice(offset, offset + 3), NUMERIC_TO_ALPHA2.slice(offset + 3, offset + 5));
   }
-  const regionNames =
-    typeof Intl.DisplayNames === 'function'
-      ? [new Intl.DisplayNames('ko', { type: 'region' }), new Intl.DisplayNames('ko', { type: 'region', style: 'short' })]
-      : [];
+  const namer = new CountryNamer();
 
   const idsByCode = new Map<string, number[]>();
   const bounds = new Float64Array(converted.features.length * 4);
@@ -94,7 +92,7 @@ async function buildAtlas(): Promise<CountryAtlas> {
     const label: CountryLabel = {
       type: 'Feature',
       geometry: { type: 'Point', coordinates: anchor.point },
-      properties: { name: localizedName(regionNames, alpha2, atlasName), ...labelTier(anchor.area), priority: -anchor.area },
+      properties: { ...namer.names(alpha2, atlasName), ...labelTier(anchor.area), priority: -anchor.area },
     };
     const existing = labelIndexByCode.get(alpha2);
     if (existing === undefined) {
@@ -131,24 +129,6 @@ async function buildAtlas(): Promise<CountryAtlas> {
       return 0;
     },
   };
-}
-
-/** Names where browsers disagree (Safari says 중국 본토) or CLDR's form reads oddly on a map. */
-const KOREAN_NAME_OVERRIDES: Record<string, string> = { CN: '중국', CD: '콩고민주공화국', CG: '콩고' };
-
-/** Korean name of the region; CLDR's short form wins where it is shorter (홍콩 over 홍콩(중국 특별행정구)). */
-function localizedName(regionNames: Intl.DisplayNames[], alpha2: string, fallback: string): string {
-  let best: string | undefined = KOREAN_NAME_OVERRIDES[alpha2];
-  if (best) return best;
-  for (const names of regionNames) {
-    try {
-      const name = names.of(alpha2);
-      if (name && name !== alpha2 && (best === undefined || name.length < best.length)) best = name;
-    } catch {
-      // Unknown region code for this runtime's locale data: fall through to the atlas name.
-    }
-  }
-  return best ?? fallback;
 }
 
 /** Bigger countries get bigger labels that appear earlier; `area` is in cosine-corrected square degrees. */

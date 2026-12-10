@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
+import { canonicalViewport } from '../../core/defaults';
 import { routeHref } from '../router';
 import { Snackbar } from '../Snackbar';
 import { useEditor } from '../store';
@@ -23,6 +24,8 @@ function ErrorNotice() {
 
 export default function Editor({ filmId }: { filmId: string }) {
   const loaded = useEditor((state) => state.film?.id === filmId);
+  const aspect = useEditor((state) => state.film?.settings.aspect ?? '16:9');
+  const drawing = useEditor((state) => state.drawingLegId !== null);
   const [missing, setMissing] = useState(false);
 
   useEffect(() => {
@@ -57,8 +60,11 @@ export default function Editor({ filmId }: { filmId: string }) {
   }
   if (!loaded) return <div className="app-loading" role="status" aria-label="영상을 여는 중" />;
 
+  // The narrow layout sizes the bottom sheet around the stage, which takes the film's shape.
+  const viewport = canonicalViewport(aspect);
+
   return (
-    <div className="editor">
+    <div className="editor" data-drawing={drawing || undefined} style={{ '--film-ratio': viewport.width / viewport.height } as CSSProperties}>
       <TopBar />
       <Sidebar />
       <Stage />

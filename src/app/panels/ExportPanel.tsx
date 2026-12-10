@@ -3,14 +3,15 @@ import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { uid } from '../../core/defaults';
 import type { AudioRecord, FilmSettings } from '../../core/types';
 import type { ExportEstimate } from '../../render/exporter';
-import { getAudio, saveAudio } from '../../storage/db';
-import { useEditor } from '../store';
+import { getAudio } from '../../storage/db';
+import { createFilmAudioKeeper, storeAudioWhileWanted } from '../../storage/filmAudio';
+import { editorSession, saveNow, useEditor } from '../store';
 import { Button, Field, Icon, IconButton, Notice, Section, Segmented, Slider } from '../ui';
 import { ExportDialog, type ExportJob } from './ExportDialog';
 import { loadExporter, type ExporterModule } from './exporterLoader';
 import { NoFilm } from './PanelEmpty';
 import { setSettings, useSettings } from './editorState';
-import { formatBytes, formatClock } from './format';
+import { formatBytes, formatClock, sanitizeFileName } from './format';
 import './panels.css';
 
 const FORMAT_KEYS = ['aspect', 'resolution', 'fps'] as const;
@@ -50,6 +51,17 @@ function FormatSection() {
   );
 }
 
+// Reclaims tracks the open film stops using (removed, replaced, undone) for as long as the page lives. A track is
+// only deleted once the film without it is confirmed stored.
+const audioKeeper = createFilmAudioKeeper(saveNow);
+
+function reportFilmAudio(): void {
+  const film = useEditor.getState().film;
+  audioKeeper.observe(film?.id ?? null, film?.settings.audioId ?? null);
+}
+reportFilmAudio();
+useEditor.subscribe(reportFilmAudio);
+
 /** Full decode: the only way to get a trustworthy duration for VBR MP3s, and it proves the browser can read the file. */
 async function decodeAudioDuration(file: Blob): Promise<number> {
   const context = new AudioContext();
@@ -73,12 +85,16 @@ function AudioSection() {
   useEffect(() => {
     if (audioId === null) return;
     let active = true;
-    getAudio(audioId).then(
-      (stored) => {
-        if (active && stored) setRecord({ id: stored.id, name: stored.name, duration: stored.duration });
-      },
-      (error: unknown) => console.warn('Could not read the stored audio track', error),
-    );
+    // An undo may have brought back a track that is still being written back to the store.
+    audioKeeper
+      .settled()
+      .then(() => getAudio(audioId))
+      .then(
+        (stored) => {
+          if (active && stored) setRecord({ id: stored.id, name: stored.name, duration: stored.duration });
+        },
+        (error: unknown) => console.warn('Could not read the stored audio track', error),
+      );
     return () => {
       active = false;
     };
@@ -87,21 +103,22 @@ function AudioSection() {
   if (!settings) return null;
 
   const attachFile = async (file: File) => {
-    // Decoding takes a while; if another file is picked meanwhile, only the newest attempt may report back.
     attachAttemptRef.current += 1;
     const attempt = attachAttemptRef.current;
+    const session = editorSession();
+    // Decoding takes a while: by its end another file may have been picked, or the film closed or swapped for another.
+    const isStillWanted = () => attempt === attachAttemptRef.current && editorSession() === session;
     setBusy(true);
     setErrorMessage(null);
     let failure: string | null = null;
     try {
       const duration = await decodeAudioDuration(file);
-      if (attempt !== attachAttemptRef.current) return;
       const saved: AudioRecord = { id: uid(), blob: file, name: file.name, duration };
       try {
-        await saveAudio(saved);
-        if (attempt !== attachAttemptRef.current) return;
-        setRecord({ id: saved.id, name: saved.name, duration });
-        setSettings({ audioId: saved.id });
+        if (await storeAudioWhileWanted(saved, isStillWanted)) {
+          setRecord({ id: saved.id, name: saved.name, duration });
+          setSettings({ audioId: saved.id });
+        }
       } catch (error) {
         console.error('Saving the audio track failed', error);
         failure = '음악을 저장하지 못했어요. 브라우저 저장 공간을 확인한 뒤 다시 시도해 주세요.';
@@ -158,6 +175,7 @@ type Capability = { state: 'checking' } | { state: 'ok' } | { state: 'unsupporte
 
 const CHECKING: Capability = { state: 'checking' };
 const UNSUPPORTED_FALLBACK = '이 브라우저는 MP4 인코딩(WebCodecs H.264)을 지원하지 않아요. 최신 Chrome이나 Edge에서 열어 주세요.';
+const PREVIEW_SECONDS = 5;
 
 function OutputSection() {
   const film = useEditor((state) => state.film);
@@ -214,14 +232,40 @@ function OutputSection() {
     };
   }, [exporter, aspect, resolution, fps]);
 
+  // The plan probes the browser (save dialog, device memory), so it is worked out once per estimate, not per render.
+  const storage = useMemo(() => (exporter && estimate ? exporter.exportStorageMode(estimate) : null), [exporter, estimate]);
+
   if (!film) return null;
 
   const hasStops = film.stops.length > 0;
   const routesPending = film.legs.some((leg) => leg.status === 'pending');
   const blocked = !hasStops || routesPending || capability.state === 'unsupported' || capability.state === 'checking';
-  const startExport = (limitSeconds?: number) => {
+  const tooLarge = storage !== null && !storage.allowed;
+
+  const startPreview = () => {
     const snapshot = useEditor.getState().film;
-    if (snapshot) setJob({ film: snapshot, limitSeconds });
+    if (snapshot) setJob({ film: snapshot, limitSeconds: PREVIEW_SECONDS });
+  };
+
+  const startExport = async () => {
+    const snapshot = useEditor.getState().film;
+    if (!snapshot || !exporter) return;
+    let file: FileSystemFileHandle | undefined;
+    try {
+      // Decided on the film as it is at this click; the estimate on screen may still be catching up with an edit.
+      const plan = exporter.exportStorageMode(exporter.estimateExport(snapshot));
+      if (!plan.allowed) return;
+      if (plan.mode === 'disk') {
+        // Browsers open the save dialog only inside the click, so nothing asynchronous may come before it.
+        const picked = await exporter.pickExportFile(`${sanitizeFileName(snapshot.name)}.mp4`);
+        if (!picked) return;
+        file = picked;
+      }
+    } catch (error) {
+      // Without a file the exporter assembles in memory, and refuses up front if the film is too large for that.
+      console.warn('Could not prepare a file to stream the export into', error);
+    }
+    setJob({ film: snapshot, file });
   };
 
   return (
@@ -244,6 +288,7 @@ function OutputSection() {
           <dd>{estimate ? `약 ${formatBytes(estimate.bytes)}` : '—'}</dd>
         </div>
       </dl>
+      {storage?.warning ? <Notice tone={storage.allowed ? 'warning' : 'danger'}>{storage.warning}</Notice> : null}
 
       {!hasStops ? (
         <Notice tone="info">경로에 지점을 추가하면 내보낼 수 있어요.</Notice>
@@ -256,14 +301,23 @@ function OutputSection() {
       ) : null}
 
       <div className="export-actions">
-        <Button disabled={blocked} onClick={() => startExport(5)}>
-          5초 미리보기
+        <Button disabled={blocked} onClick={startPreview}>
+          {PREVIEW_SECONDS}초 미리보기
         </Button>
-        <Button variant="primary" icon="download" disabled={blocked} loading={hasStops && !routesPending && capability.state === 'checking'} onClick={() => startExport()}>
+        <Button
+          variant="primary"
+          icon="download"
+          disabled={blocked || tooLarge}
+          loading={hasStops && !routesPending && capability.state === 'checking'}
+          onClick={() => void startExport()}
+        >
           MP4 내보내기
         </Button>
       </div>
-      <p className="panel-hint">내보내는 동안에는 이 탭을 화면에 띄워 두어야 해요.</p>
+      <p className="panel-hint">
+        {storage?.mode === 'disk' ? '큰 영상이라 저장할 위치를 먼저 골라요. ' : null}
+        내보내는 동안에는 이 탭을 화면에 띄워 두어야 해요.
+      </p>
 
       {job ? <ExportDialog job={job} onClose={() => setJob(null)} /> : null}
     </Section>

@@ -8,13 +8,13 @@ function isField(target: EventTarget | null): boolean {
 }
 
 /** Fields where the keystroke is text entry and must stay with the field (typing, native text undo). */
-function isTextEntry(target: EventTarget | null): boolean {
+export function isTextEntry(target: EventTarget | null): boolean {
   if (target instanceof HTMLInputElement) return !TEXT_FREE_INPUT_TYPES[target.type];
   return isField(target);
 }
 
-/** Space pressed on a control reached by keyboard should activate that control, not the player. */
-function isKeyboardFocusedControl(target: EventTarget | null): boolean {
+/** Space or Enter pressed on a control reached by keyboard should activate that control, not the editor shortcut. */
+export function isKeyboardFocusedControl(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && target.matches('button, a[href], summary, [role="tab"], [role="radio"], [role="option"]') && target.matches(':focus-visible');
 }
 
@@ -23,7 +23,8 @@ export function useShortcuts(): void {
     let swallowSpaceKeyup = false;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return;
+      // A modal dialog (export) owns the keyboard: its keys bubble up here but must not edit the film behind it.
+      if (event.defaultPrevented || event.isComposing || document.querySelector('dialog:modal')) return;
       const state = useEditor.getState();
       if (!state.film) return;
       const modifier = event.metaKey || event.ctrlKey;

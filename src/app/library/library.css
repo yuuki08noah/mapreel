@@ -1,5 +1,7 @@
 .library {
   --library-gutter: clamp(var(--space-lg), 4vw, var(--space-3xl));
+  display: flex;
+  flex-direction: column;
   min-height: 100dvh;
 }
 
@@ -20,8 +22,29 @@
   text-decoration: none;
 }
 
+.library__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+}
+
 .library__main {
+  flex: 1;
   padding: var(--space-2xl) var(--library-gutter) var(--space-4xl);
+}
+
+.library__footer {
+  display: grid;
+  gap: var(--space-xs);
+  /* Bottom room keeps the last line readable above the snackbar and the home indicator. */
+  padding: var(--space-lg) var(--library-gutter) calc(var(--space-4xl) + env(safe-area-inset-bottom));
+  border-top: var(--rule);
+  color: var(--color-fg-faint);
+  font-size: var(--text-sm);
+}
+
+.library__storage {
+  font-variant-numeric: tabular-nums;
 }
 
 .library__title {

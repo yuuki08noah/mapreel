@@ -1,4 +1,4 @@
-import { createBuffer, type BufferCanvas, type Context2D } from './canvasBuffer';
+import { createBuffer, supportsCanvasFilter, type Buffer2D, type BufferCanvas, type Context2D } from './canvasBuffer';
 
 const COLOR_GRADE = 'saturate(1.3) contrast(1.05)';
 /** Blurred bands carry no fine detail, so they are filtered at half resolution (a quarter of the pixels). */
@@ -18,8 +18,8 @@ interface BlurBand {
   filter: string;
   /** Draws the source this far past every edge so the blur never samples transparency at the frame border. */
   overscan: number;
-  /** Only without ctx.filter (Safari): a tiny canvas whose upscaling stands in for the blur. */
-  softener: { canvas: BufferCanvas; context: Context2D } | null;
+  /** Only when this band's own context has no `filter` (WebKit): a tiny canvas whose upscaling stands in for the blur. */
+  softener: Buffer2D | null;
 }
 
 interface TiltShiftBuffers {
@@ -48,7 +48,7 @@ function createMask(context: Context2D, height: number, opaqueUntil: number, cle
   return gradient;
 }
 
-function createBuffers(width: number, height: number, filterSupported: boolean): TiltShiftBuffers {
+function createBuffers(width: number, height: number): TiltShiftBuffers {
   const bufferWidth = Math.max(1, Math.round(width / BUFFER_DOWNSCALE));
   const bufferHeight = Math.max(1, Math.round(height / BUFFER_DOWNSCALE));
   const blurScale = Math.min(width, height) / REFERENCE_SHORT_SIDE / BUFFER_DOWNSCALE;
@@ -61,7 +61,7 @@ function createBuffers(width: number, height: number, filterSupported: boolean):
       mask: createMask(context, bufferHeight, band.opaqueUntil, band.clearFrom),
       filter: `blur(${blurRadius.toFixed(2)}px) ${COLOR_GRADE}`,
       overscan: Math.ceil(blurRadius * 2),
-      softener: filterSupported
+      softener: supportsCanvasFilter(context)
         ? null
         : createBuffer(Math.max(1, Math.round(bufferWidth / band.fallbackDownscale)), Math.max(1, Math.round(bufferHeight / band.fallbackDownscale))),
     };
@@ -71,10 +71,11 @@ function createBuffers(width: number, height: number, filterSupported: boolean):
 
 /** Miniature/tilt-shift post effect: replaces ctx's content with `src`, blurred towards the top and bottom edges and colour-lifted. */
 export function drawTiltShift(ctx: Context2D, src: CanvasImageSource, width: number, height: number): void {
-  const filterSupported = typeof ctx.filter === 'string';
+  // The colour grade runs on the output context, the blurs on scratch contexts: each is probed on its own.
+  const filterSupported = supportsCanvasFilter(ctx);
   let buffers = buffersByTarget.get(ctx);
   if (!buffers || buffers.width !== width || buffers.height !== height) {
-    buffers = createBuffers(width, height, filterSupported);
+    buffers = createBuffers(width, height);
     buffersByTarget.set(ctx, buffers);
   }
 
