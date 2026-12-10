@@ -9,6 +9,8 @@ export default defineConfig({
   plugins: [react()],
   // Relative asset URLs so the same build serves from a domain root or a GitHub Pages project path.
   base: './',
+  // Shown in the library footer so a phone still running a cached build can be told apart from the latest deploy.
+  define: { __APP_VERSION__: JSON.stringify((process.env.GITHUB_SHA ?? 'dev').slice(0, 7)) },
   build: {
     target: 'es2022',
     rolldownOptions: {

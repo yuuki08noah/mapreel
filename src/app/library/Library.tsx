@@ -420,6 +420,7 @@ export function Library() {
               저장 공간 {formatBytes(storage.usedBytes)} 사용 · {formatBytes(storage.freeBytes)} 남음
             </p>
           ) : null}
+          <p className="library__storage">버전 {__APP_VERSION__}</p>
         </footer>
       ) : null}
 
