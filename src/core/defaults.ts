@@ -1,0 +1,60 @@
+import type { FilmSettings, TravelMode, Vehicle, Film } from './types';
+
+export const DEFAULT_SETTINGS: FilmSettings = {
+  title: '',
+  subtitle: '',
+  style: 'classic',
+  projection: 'globe',
+  terrain3d: false,
+  tiltShift: false,
+  aspect: '16:9',
+  resolution: 1080,
+  fps: 30,
+  pace: 1,
+  lineColor: '#ff5a36',
+  lineWidth: 4,
+  lineStyle: 'solid',
+  pointColor: '#ffffff',
+  countryFill: true,
+  countryFillColor: '#ffb347',
+  showLabels: true,
+  showStats: true,
+  units: 'km',
+  intro: true,
+  outro: true,
+  font: 'Inter',
+  audioId: null,
+  audioVolume: 0.8,
+};
+
+export const DEFAULT_VEHICLE: Record<TravelMode, Vehicle> = {
+  flight: 'plane',
+  drive: 'car',
+  bike: 'bike',
+  walk: 'walker',
+  train: 'train',
+  sea: 'boat',
+  line: 'none',
+};
+
+/** Mode guess from straight-line distance in km. */
+export function guessMode(distanceKm: number): TravelMode {
+  if (distanceKm > 600) return 'flight';
+  if (distanceKm > 3) return 'drive';
+  return 'walk';
+}
+
+export const uid = (): string => crypto.randomUUID();
+
+export function newFilm(name = 'Untitled trip'): Film {
+  const now = Date.now();
+  return { id: uid(), name, createdAt: now, updatedAt: now, stops: [], legs: [], settings: { ...DEFAULT_SETTINGS }, pinned: false, archived: false };
+}
+
+export const RESOLUTION_SIZE = (res: FilmSettings['resolution'], aspect: FilmSettings['aspect']): { width: number; height: number } => {
+  const short = res;
+  const long = Math.round((short * 16) / 9 / 2) * 2;
+  if (aspect === '16:9') return { width: long, height: short };
+  if (aspect === '9:16') return { width: short, height: long };
+  return { width: short, height: short };
+};
