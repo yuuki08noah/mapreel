@@ -7,11 +7,16 @@ const r = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 // Two entry points: the landing page ships no framework JS; the editor is a separate SPA.
 export default defineConfig({
   plugins: [react()],
+  // Relative asset URLs so the same build serves from a domain root or a GitHub Pages project path.
+  base: './',
   build: {
     target: 'es2022',
-    rollupOptions: {
+    rolldownOptions: {
       input: { main: r('./index.html'), app: r('./app/index.html') },
+      // MapLibre changes far less often than app code; its own chunk stays cached across deploys.
+      output: { codeSplitting: { groups: [{ name: 'maplibre', test: /node_modules[\\/]maplibre-gl/ }] } },
     },
+    chunkSizeWarningLimit: 1200,
   },
   test: { environment: 'node', include: ['src/**/*.test.ts'] },
 });

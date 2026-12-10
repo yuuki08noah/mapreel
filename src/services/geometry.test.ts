@@ -1,0 +1,140 @@
+import { describe, expect, it } from 'vitest';
+import type { LngLat } from '../core/types';
+import { distanceMeters } from '../core/geo';
+import { makeLongitudesContinuous, simplifyPath } from './geometry';
+import { directPath } from './routing';
+
+const TOKYO: LngLat = [139.6917, 35.6895];
+const LOS_ANGELES: LngLat = [-118.2437, 34.0522];
+
+describe('directPath', () => {
+  it('crosses the antimeridian with continuous longitudes on a flight from Tokyo to Los Angeles', () => {
+    const path = directPath(TOKYO, LOS_ANGELES, 'flight');
+    expect(path[0]).toEqual(TOKYO);
+    expect(path[path.length - 1][0]).toBeCloseTo(LOS_ANGELES[0] + 360, 9);
+    expect(path[path.length - 1][1]).toBe(LOS_ANGELES[1]);
+    for (let index = 1; index < path.length; index++) {
+      const step = path[index][0] - path[index - 1][0];
+      expect(step).toBeGreaterThan(0);
+      expect(step).toBeLessThan(2);
+    }
+    expect(path.some((point) => point[0] > 180)).toBe(true);
+  });
+
+  it('runs westwards past -180 on the way back', () => {
+    const path = directPath(LOS_ANGELES, TOKYO, 'flight');
+    expect(path[path.length - 1][0]).toBeCloseTo(TOKYO[0] - 360, 9);
+    for (let index = 1; index < path.length; index++) expect(path[index][0]).toBeLessThan(path[index - 1][0]);
+  });
+
+  it('densifies a great circle to one point about every 50 km and bows it towards the pole', () => {
+    const path = directPath(TOKYO, LOS_ANGELES, 'flight');
+    const totalMeters = distanceMeters(TOKYO, LOS_ANGELES);
+    expect(path.length).toBe(Math.ceil(totalMeters / 50_000) + 1);
+    for (let index = 1; index < path.length; index++) {
+      const stepMeters = distanceMeters(path[index - 1], path[index]);
+      expect(stepMeters).toBeGreaterThan(45_000);
+      expect(stepMeters).toBeLessThanOrEqual(50_001);
+    }
+    expect(Math.max(...path.map((point) => point[1]))).toBeGreaterThan(45);
+  });
+
+  it('follows the same great circle for sea legs', () => {
+    expect(directPath(TOKYO, LOS_ANGELES, 'sea')).toEqual(directPath(TOKYO, LOS_ANGELES, 'flight'));
+  });
+
+  it('draws a densified straight map line for the line mode, also the short way across the antimeridian', () => {
+    const path = directPath(TOKYO, LOS_ANGELES, 'line');
+    expect(path.length).toBeGreaterThan(100);
+    expect(path[0]).toEqual(TOKYO);
+    expect(path[path.length - 1][0]).toBeCloseTo(LOS_ANGELES[0] + 360, 9);
+    expect(path[path.length - 1][1]).toBe(LOS_ANGELES[1]);
+    const longitudeStep = path[1][0] - path[0][0];
+    for (let index = 1; index < path.length; index++) {
+      expect(path[index][0] - path[index - 1][0]).toBeCloseTo(longitudeStep, 9);
+      expect(path[index][1]).toBeLessThanOrEqual(TOKYO[1]);
+      expect(path[index][1]).toBeGreaterThanOrEqual(LOS_ANGELES[1]);
+    }
+  });
+
+  it('returns just the two endpoints for a hop shorter than the densification step', () => {
+    expect(directPath([126.97, 37.55], [127.0, 37.57], 'flight')).toEqual([
+      [126.97, 37.55],
+      [127.0, 37.57],
+    ]);
+  });
+});
+
+describe('simplifyPath', () => {
+  const wigglyPath = (count: number): LngLat[] =>
+    Array.from({ length: count }, (_, index): LngLat => {
+      const progress = index / (count - 1);
+      return [120 + progress * 20 + Math.sin(index * 0.7) * 0.01, 30 + Math.sin(progress * 40) * 2 + Math.cos(index * 1.3) * 0.01];
+    });
+
+  it('keeps both endpoints, the point order and the budget', () => {
+    const path = wigglyPath(20_000);
+    const simplified = simplifyPath(path, 3000);
+    expect(simplified.length).toBeLessThanOrEqual(3000);
+    expect(simplified.length).toBeGreaterThan(2900);
+    expect(simplified[0]).toBe(path[0]);
+    expect(simplified[simplified.length - 1]).toBe(path[path.length - 1]);
+    let cursor = 0;
+    for (const point of simplified) {
+      cursor = path.indexOf(point, cursor);
+      expect(cursor).toBeGreaterThanOrEqual(0);
+    }
+  });
+
+  it('returns the path itself when it is already within the budget', () => {
+    const path = wigglyPath(500);
+    expect(simplifyPath(path, 3000)).toBe(path);
+  });
+
+  it('keeps the corners and drops the points that lie on straight stretches', () => {
+    const corners: LngLat[] = [[0, 0], [10, 0], [10, 10], [20, 10], [20, 0]];
+    const path: LngLat[] = [];
+    for (let corner = 0; corner < corners.length - 1; corner++) {
+      for (let step = 0; step < 200; step++) {
+        const fraction = step / 200;
+        path.push([
+          corners[corner][0] + (corners[corner + 1][0] - corners[corner][0]) * fraction,
+          corners[corner][1] + (corners[corner + 1][1] - corners[corner][1]) * fraction,
+        ]);
+      }
+    }
+    path.push(corners[corners.length - 1]);
+    const simplified = simplifyPath(path, 40);
+    for (const corner of corners) {
+      expect(simplified.some((point) => Math.abs(point[0] - corner[0]) < 1e-9 && Math.abs(point[1] - corner[1]) < 1e-9)).toBe(true);
+    }
+    expect(simplified.length).toBeLessThanOrEqual(40);
+  });
+
+  it('keeps a round trip that ends where it starts', () => {
+    const loop: LngLat[] = Array.from({ length: 5000 }, (_, index): LngLat => {
+      const angle = (index / 4999) * 2 * Math.PI;
+      return [127 + Math.cos(angle), 37 + Math.sin(angle)];
+    });
+    const simplified = simplifyPath(loop, 100);
+    expect(simplified.length).toBe(100);
+    expect(Math.min(...simplified.map((point) => point[0]))).toBeLessThan(126.01);
+  });
+
+  it('reduces a huge run of identical points without going quadratic', () => {
+    const parked: LngLat[] = Array.from({ length: 200_000 }, (): LngLat => [127, 37]);
+    expect(simplifyPath(parked, 3000)).toEqual([[127, 37], [127, 37]]);
+  });
+});
+
+describe('makeLongitudesContinuous', () => {
+  it('removes the jump at ±180 without touching the original points', () => {
+    const first: LngLat = [179.5, -16.8];
+    const second: LngLat = [-179.9, -16.9];
+    const path = makeLongitudesContinuous([first, second, [-179.2, -17]], 179.5);
+    expect(path[0][0]).toBe(179.5);
+    expect(path[1][0]).toBeCloseTo(180.1, 9);
+    expect(path[2][0]).toBeCloseTo(180.8, 9);
+    expect(second).toEqual([-179.9, -16.9]);
+  });
+});
