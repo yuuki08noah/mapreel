@@ -103,6 +103,8 @@ export interface FilmSettings {
 export interface Film {
   id: string;
   name: string;
+  /** The name follows the route ("서울 → 부산") until the user renames the film. */
+  autoName?: boolean;
   createdAt: number;
   updatedAt: number;
   stops: Stop[];

@@ -15,6 +15,10 @@ export interface Place {
   kind?: string;
   /** City-level name ("서울특별시" for a place named "청운효자동"), when the provider reports one. */
   locality?: string;
+  /** 'local' = bundled gazetteer (instant), 'remote' = geocoding service. */
+  source?: 'local' | 'remote';
+  /** Larger = more prominent (population-derived for local places); used for ranking and default zoom. */
+  importance?: number;
 }
 
 interface PhotonResponse {
@@ -157,6 +161,11 @@ export async function searchPlaces(q: string, opts: { signal?: AbortSignal; near
 
 /** What is at this coordinate (Nominatim, city-level detail). The returned `lngLat` is the queried coordinate,
  *  not the centre of the named place. Resolves null when nothing is there (open sea); rejects on abort and network/HTTP failure. */
+/** Local results first, remote ones appended; drops remote duplicates of a local place (same place within a few km and a matching name). */
+export function mergePlaces(_local: Place[], _remote: Place[], _limit = 10): Place[] {
+  throw new Error('not implemented');
+}
+
 export async function reverseGeocode(lngLat: LngLat, opts: { signal?: AbortSignal; lang?: string } = {}): Promise<Place | null> {
   opts.signal?.throwIfAborted();
   const queried: LngLat = [wrapLongitude(lngLat[0]), lngLat[1]];
