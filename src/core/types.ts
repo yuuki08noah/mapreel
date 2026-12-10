@@ -44,11 +44,16 @@ export interface Leg {
   /** Peak zoom during the move; null = auto. */
   zoom: number | null;
   camera: 'auto' | 'follow' | 'overview';
+  /** Geometry was drawn by hand; routing must never replace it. */
+  drawn?: boolean;
 }
 
 export type MapStyleId = 'classic' | 'light' | 'dark' | 'liberty' | 'satellite' | 'outdoor';
 export type Aspect = '16:9' | '9:16' | '1:1';
 export type Resolution = 720 | 1080 | 1440 | 2160;
+export type LabelLanguage = 'local' | 'ko' | 'en';
+export type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+export type CardDesign = 'minimal' | 'bold' | 'postcard';
 export type FontId = 'Inter' | 'Space Grotesk' | 'Fraunces' | 'JetBrains Mono' | 'Noto Sans KR';
 
 export interface FilmSettings {
@@ -81,6 +86,16 @@ export interface FilmSettings {
   audioId: string | null;
   /** 0..1 */
   audioVolume: number;
+  /** Basemap and country label language. */
+  labelLanguage: LabelLanguage;
+  /** PhotoRecord id of a user logo drawn as a watermark, or null. */
+  logoId: string | null;
+  logoCorner: Corner;
+  /** Logo width as a fraction of the frame's short side. */
+  logoSize: number;
+  /** Look of the intro title and outro recap cards. */
+  cardDesign: CardDesign;
+  statsCorner: Corner;
 }
 
 export interface Film {

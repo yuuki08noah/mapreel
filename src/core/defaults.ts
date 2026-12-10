@@ -25,6 +25,12 @@ export const DEFAULT_SETTINGS: FilmSettings = {
   font: 'Inter',
   audioId: null,
   audioVolume: 0.8,
+  labelLanguage: 'ko',
+  logoId: null,
+  logoCorner: 'top-right',
+  logoSize: 0.12,
+  cardDesign: 'minimal',
+  statsCorner: 'bottom-right',
 };
 
 export const DEFAULT_VEHICLE: Record<TravelMode, Vehicle> = {
@@ -42,6 +48,11 @@ export function guessMode(distanceKm: number): TravelMode {
   if (distanceKm > 600) return 'flight';
   if (distanceKm > 3) return 'drive';
   return 'walk';
+}
+
+/** Films saved by older builds lack newer settings; fill them so every reader sees the current shape. */
+export function normalizeFilm(film: Film): Film {
+  return { ...film, settings: { ...DEFAULT_SETTINGS, ...film.settings } };
 }
 
 export const uid = (): string => crypto.randomUUID();

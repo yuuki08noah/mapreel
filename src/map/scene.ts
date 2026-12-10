@@ -330,6 +330,17 @@ export class MapScene {
     this.redrawChannel.port2.postMessage(null);
   };
 
+  /** Container CSS pixels for a coordinate (canonical viewport space, before any CSS scaling of the host). */
+  project(lngLat: [number, number]): [number, number] {
+    const point = this.mapInstance.project(lngLat);
+    return [point.x, point.y];
+  }
+
+  unproject(point: [number, number]): [number, number] {
+    const lngLat = this.mapInstance.unproject(point);
+    return [lngLat.lng, lngLat.lat];
+  }
+
   getCanvas(): HTMLCanvasElement {
     return this.mapInstance.getCanvas();
   }

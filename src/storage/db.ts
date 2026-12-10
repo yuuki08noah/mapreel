@@ -1,5 +1,6 @@
 // OWNER: services agent. IndexedDB persistence (idb-keyval with separate stores).
 import { createStore, del, delMany, get, set, setMany, values } from 'idb-keyval';
+import { normalizeFilm } from '../core/defaults';
 import type { AudioRecord, Film, PhotoRecord, PhotoResolver } from '../core/types';
 import { LruCache } from '../services/lru';
 
@@ -12,12 +13,13 @@ const audioStore = createStore('mapreel-audio', 'audio');
 const bitmapCache = new LruCache<string, Promise<ImageBitmap | null>>(200);
 
 export async function listFilms(): Promise<Film[]> {
-  const films = await values<Film>(filmStore);
+  const films = (await values<Film>(filmStore)).map(normalizeFilm);
   return films.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt);
 }
 
 export async function getFilm(id: string): Promise<Film | undefined> {
-  return get<Film>(id, filmStore);
+  const film = await get<Film>(id, filmStore);
+  return film && normalizeFilm(film);
 }
 
 export async function saveFilm(film: Film): Promise<void> {
