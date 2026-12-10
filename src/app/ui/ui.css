@@ -1,0 +1,20 @@
+.ui-btn { font: inherit; display: inline-flex; align-items: center; gap: var(--space-xs); border-radius: var(--radius-sm); border: var(--rule); background: var(--color-surface-2); color: var(--color-fg); padding: var(--space-sm) var(--space-md); cursor: pointer; }
+.ui-btn--primary { background: var(--color-accent); color: var(--color-accent-ink); border-color: transparent; }
+.ui-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ui-btn:focus-visible, .ui-icon-btn:focus-visible, .ui-seg__opt:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.ui-icon-btn { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-fg-muted); cursor: pointer; }
+.ui-field { display: grid; gap: var(--space-xs); }
+.ui-field__label { font-size: var(--text-sm); color: var(--color-fg-muted); }
+.ui-field__hint { font-size: var(--text-xs); color: var(--color-fg-faint); }
+.ui-section { display: grid; gap: var(--space-md); padding: var(--space-lg); border-bottom: var(--rule); }
+.ui-section__head { display: flex; justify-content: space-between; align-items: center; }
+.ui-section__head h3 { margin: 0; font-size: var(--text-sm); font-weight: 600; }
+.ui-slider { display: flex; align-items: center; gap: var(--space-sm); }
+.ui-slider input { flex: 1; accent-color: var(--color-accent); }
+.ui-seg { display: flex; background: var(--color-surface-2); border-radius: var(--radius-sm); padding: 2px; }
+.ui-seg__opt { flex: 1; font: inherit; border: 0; background: transparent; color: var(--color-fg-muted); border-radius: var(--radius-sm); padding: var(--space-xs) var(--space-sm); cursor: pointer; }
+.ui-seg__opt[aria-checked='true'] { background: var(--color-surface-3); color: var(--color-fg); }
+.ui-select, .ui-input { font: inherit; background: var(--color-surface-2); color: var(--color-fg); border: var(--rule); border-radius: var(--radius-sm); padding: var(--space-sm); }
+.ui-toggle { display: flex; align-items: center; gap: var(--space-sm); }
+.ui-color { width: 36px; height: 28px; border: var(--rule); border-radius: var(--radius-sm); background: none; padding: 0; }
+.ui-icon { flex: none; }

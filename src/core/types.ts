@@ -31,6 +31,9 @@ export type LegStatus = 'pending' | 'ok' | 'error';
 /** legs[i] connects stops[i] -> stops[i + 1]; legs.length === max(0, stops.length - 1). */
 export interface Leg {
   id: string;
+  /** Stop ids this leg connects; lets the editor keep routed legs when stops are reordered. */
+  from: string;
+  to: string;
   mode: TravelMode;
   vehicle: Vehicle;
   /** Full path including both endpoints. Empty until routed. */

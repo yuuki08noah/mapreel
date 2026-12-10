@@ -42,6 +42,8 @@ export class MapScene {
   async renderedIdle(_timeoutMs = 15000): Promise<void> { throw new Error('not implemented'); }
   getCanvas(): HTMLCanvasElement { throw new Error('not implemented'); }
   resize(): void { throw new Error('not implemented'); }
+  /** Enables/disables user pan/zoom/rotate (off during playback). */
+  setInteractive(_on: boolean): void { throw new Error('not implemented'); }
   /** Click on empty map in interactive mode. */
   onMapClick(_cb: (lngLat: [number, number]) => void): () => void { throw new Error('not implemented'); }
   /** Click on a stop point in interactive mode. */

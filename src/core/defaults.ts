@@ -51,6 +51,16 @@ export function newFilm(name = 'Untitled trip'): Film {
   return { id: uid(), name, createdAt: now, updatedAt: now, stops: [], legs: [], settings: { ...DEFAULT_SETTINGS }, pinned: false, archived: false };
 }
 
+/** Every film is framed in a fixed CSS-pixel viewport (short side 540) so preview and export frame identically;
+ *  the export reaches its output size through pixelRatio = outputShortSide / 540. */
+export const CANONICAL_SHORT_SIDE = 540;
+export function canonicalViewport(aspect: FilmSettings['aspect']): { width: number; height: number } {
+  const long = 960;
+  if (aspect === '16:9') return { width: long, height: CANONICAL_SHORT_SIDE };
+  if (aspect === '9:16') return { width: CANONICAL_SHORT_SIDE, height: long };
+  return { width: CANONICAL_SHORT_SIDE, height: CANONICAL_SHORT_SIDE };
+}
+
 export const RESOLUTION_SIZE = (res: FilmSettings['resolution'], aspect: FilmSettings['aspect']): { width: number; height: number } => {
   const short = res;
   const long = Math.round((short * 16) / 9 / 2) * 2;
