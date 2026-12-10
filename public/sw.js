@@ -36,6 +36,8 @@ const DATA_FILE = /\.(?:json|wasm)$/;
 const CRAWL_CONCURRENCY = 4;
 
 self.addEventListener('install', (event) => {
+  // Hashed assets of the running build stay in the same cache, so taking over an open page is safe.
+  self.skipWaiting();
   event.waitUntil(
     caches.open(SHELL_CACHE).then(async (cache) => {
       await cache.add(new Request(APP_SHELL, { cache: 'reload' }));
@@ -93,22 +95,23 @@ function mapResourceKind(url) {
   return IMAGE_DATA.test(url.pathname) ? 'data' : 'document';
 }
 
-/** Pages come from the cache at once and are fetched again behind it, so a deploy shows up on the next visit. */
+const PAGE_NETWORK_TIMEOUT_MS = 3500;
+
+/** Network first, so a deploy reaches every user on their next visit; the cache answers only when offline or slow. */
 async function servePage(event, request, url) {
   const key = url.origin + url.pathname;
   const cache = await caches.open(SHELL_CACHE);
-  const cached = await cache.match(key);
-  if (cached) {
-    const cachedText = key === APP_SHELL ? cached.clone().text() : null;
-    event.waitUntil(refreshPage(cache, request, key, cachedText).catch(() => undefined));
-    return cached;
-  }
+  const network = refreshPage(cache, request, key, null);
+  event.waitUntil(network.catch(() => undefined));
   try {
-    return await refreshPage(cache, request, key, null);
-  } catch (error) {
-    const shell = key.startsWith(APP_SHELL) ? await cache.match(APP_SHELL) : undefined;
-    if (shell) return shell;
-    throw error;
+    return await Promise.race([
+      network,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('slow network')), PAGE_NETWORK_TIMEOUT_MS)),
+    ]);
+  } catch {
+    const cached = (await cache.match(key)) ?? (key.startsWith(APP_SHELL) ? await cache.match(APP_SHELL) : undefined);
+    if (cached) return cached;
+    return network;
   }
 }
 
