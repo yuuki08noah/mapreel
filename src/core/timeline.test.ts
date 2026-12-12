@@ -150,6 +150,35 @@ describe('timeline choreography', () => {
     });
   });
 
+  it('slows only close-up moves to 0.85×, preserving manual timing, wide shots and holds', () => {
+    const film = makeFilm([[0, 0], [0.03, 0], [40, 0], [40.03, 0]]);
+    film.settings.pace = 1.5;
+    film.legs[2]!.duration = 6;
+    film.legs[0]!.zoom = 7.5;
+    const wide = buildTimeline(film, viewport);
+    const seconds = (segment: Timeline['segments'][number]) => segment.end - segment.start;
+    for (const zoom of [null, 8, 12]) {
+      film.legs[0]!.zoom = zoom;
+      const close = buildTimeline(film, viewport);
+      expect(seconds(moveSegment(wide)) / seconds(moveSegment(close))).toBeCloseTo(0.85, 8);
+      expect(seconds(moveSegment(close, 2))).toBeCloseTo(4);
+      close.segments.forEach((segment, index) => {
+        if (segment.legIndex !== 0) expect(seconds(segment)).toBeCloseTo(seconds(wide.segments[index]!), 8);
+      });
+    }
+  });
+
+  it('keeps the close-up timing when a pending route resolves to a wider detour', () => {
+    const film = makeFilm([[0, 0], [0.1, 0]]);
+    const leg = film.legs[0]!;
+    leg.mode = 'drive';
+    leg.status = 'pending';
+    const pending = buildTimeline(film, viewport);
+    leg.status = 'ok';
+    leg.geometry = [[0, 0], [0.05, 1.1], [0.1, 0]];
+    expect(buildTimeline(film, viewport).segments).toEqual(pending.segments);
+  });
+
   it('grows move duration sublinearly and caps automatic photo holds', () => {
     const durations = [10, 500, 10_000].map((kilometres) => {
       const film = makeFilm([[0, 0], [kilometres / 111.195, 0]]);

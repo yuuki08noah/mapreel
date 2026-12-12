@@ -157,8 +157,11 @@ function preparePath(geometry: LngLat[], from: LngLat, to: LngLat): PreparedPath
   return { longitudes, latitudes, distances, length: distances[points.length - 1]!, bounds: [[west, south], [east, north]] };
 }
 
+const OVERVIEW_PADDING = 0.13;
+const LEG_FILL = 2 / 3;
+
 function projectedFit(bounds: Bounds, viewport: Viewport): ProjectedView {
-  const fitted = fitBounds(bounds, viewport, Math.min(viewport.width, viewport.height) * 0.13);
+  const fitted = fitBounds(bounds, viewport, Math.min(viewport.width, viewport.height) * OVERVIEW_PADDING);
   return {
     x: mercatorX(unwrapLongitude(fitted.center[0], (bounds[0][0] + bounds[1][0]) / 2)),
     y: mercatorY(fitted.center[1]),
@@ -183,7 +186,7 @@ function fitLeg(path: PreparedPath, viewport: Viewport): ProjectedView {
   const minimumSpan = path.length < 300 ? 600 / (EARTH_CIRCUMFERENCE * Math.cos(latitudeFromMercator(y) * Math.PI / 180)) : 0;
   const width = Math.max(right - left, minimumSpan);
   const height = Math.max(bottom - top, minimumSpan);
-  const scale = Math.min(viewport.width * 2 / 3 / (512 * width), viewport.height * 2 / 3 / (512 * height));
+  const scale = Math.min(viewport.width * LEG_FILL / (512 * width), viewport.height * LEG_FILL / (512 * height));
   return { x, y, zoom: clamp(Math.log2(scale), MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM) };
 }
 
@@ -455,6 +458,24 @@ function outroCardOpacity(segment: Segment, time: number): number {
 }
 
 const OUTRO_CAMERA_SHARE = 0.5;
+const CLOSE_UP_ZOOM = 8;
+const CLOSE_UP_SPEED = 0.85;
+
+function isCloseUp(film: Film, data: TimelineData, index: number): boolean {
+  const leg = film.legs[index]!;
+  if (leg.zoom !== null || leg.drawn || leg.camera === 'follow' || leg.geometry.length <= 2) {
+    return data.camera.legFrames[index]!.zoom >= CLOSE_UP_ZOOM;
+  }
+  // Use the original stop-to-stop framing so a route arriving during playback cannot shift later cuts.
+  const from = film.stops[index]!.lngLat;
+  const to = film.stops[index + 1]!.lngLat;
+  const { width, height } = data.camera;
+  const padding = leg.camera === 'overview' ? Math.min(width, height) * OVERVIEW_PADDING : 0;
+  const scale = 512 * 2 ** CLOSE_UP_ZOOM;
+  const fill = leg.camera === 'overview' ? 1 : LEG_FILL;
+  return Math.abs(normalizeLongitude(to[0] - from[0])) / 360 * scale <= width * fill - 2 * padding
+    && Math.abs(mercatorY(to[1]) - mercatorY(from[1])) * scale <= height * fill - 2 * padding;
+}
 
 export function buildTimeline(film: Film, viewport: Viewport): Timeline {
   const data = prepareTimeline(film, viewport);
@@ -475,11 +496,15 @@ export function buildTimeline(film: Film, viewport: Viewport): Timeline {
     append('hold', stop.pause ?? arrivalPause + Math.min(2.5, stop.photoIds.length * 0.6), index);
     if (index < film.legs.length) {
       const leg = film.legs[index]!;
-      // Timed by the distance between its stops, so a route arriving mid-playback leaves every segment where it was. A drawn path is its own choice.
+      if (leg.duration !== null) {
+        append('move', leg.duration, index);
+        return;
+      }
       const meters = leg.drawn ? data.paths[index]!.length : distanceMeters(stop.lngLat, film.stops[index + 1]!.lngLat);
       const kilometres = meters / 1000;
       const automaticDuration = 1.4 + 0.75 * Math.log10(1 + kilometres) + 0.008 * Math.sqrt(kilometres);
-      append('move', leg.duration ?? automaticDuration, index);
+      const speed = isCloseUp(film, data, index) ? CLOSE_UP_SPEED : 1;
+      append('move', automaticDuration / speed, index);
     }
   });
   if (film.stops.length > 0) append('outro', film.settings.outro ? 3.2 : 0.4);
