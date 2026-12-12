@@ -29,6 +29,13 @@ export function mix(start: number, end: number, progress: number): number {
   return start + (end - start) * progress;
 }
 
+export function interpolateHermite(start: number, end: number, startTangent: number, endTangent: number, progress: number): number {
+  const squared = progress * progress;
+  const cubed = squared * progress;
+  return (2 * cubed - 3 * squared + 1) * start + (cubed - 2 * squared + progress) * startTangent
+    + (-2 * cubed + 3 * squared) * end + (cubed - squared) * endTangent;
+}
+
 export function createFlight(start: ProjectedView, end: ProjectedView, viewport: Viewport): FlightPath {
   const startSpan = Math.max(viewport.width, viewport.height);
   const endSpan = startSpan / Math.pow(2, end.zoom - start.zoom);

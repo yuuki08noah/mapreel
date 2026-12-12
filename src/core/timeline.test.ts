@@ -64,6 +64,12 @@ function assertContinuous(film: Film, size = viewport): void {
   }
 }
 
+function vehicleSpeed(film: Film, timeline: Timeline, time: number, seconds = 0.001): number {
+  const before = frameAt(film, timeline, viewport, time).vehicle!;
+  const after = frameAt(film, timeline, viewport, time + seconds).vehicle!;
+  return distanceMeters(before.lngLat, after.lngLat) / seconds;
+}
+
 describe('timeline choreography', () => {
   it.each([0, 1, 2, 12])('covers a %i-stop film with positive, contiguous segments', (count) => {
     const film = makeFilm(Array.from({ length: count }, (_, index): LngLat => [index * 8, 30 + index]));
@@ -78,7 +84,7 @@ describe('timeline choreography', () => {
     }
     expect(end).toBe(timeline.duration);
     expect(timeline.segments.map((segment) => segment.kind)).toEqual(count === 0 ? ['intro'] : [
-      'intro', ...Array.from({ length: count - 1 }, () => ['hold', 'move']).flat(), 'hold', 'outro',
+      'intro', ...new Array<string>(Math.max(0, count - 1)).fill('move'), 'outro',
     ]);
     const last = frameAt(film, timeline, viewport, timeline.duration + 10);
     expect(last.t).toBe(timeline.duration);
@@ -139,7 +145,7 @@ describe('timeline choreography', () => {
     const film = makeFilm([[0, 0]]);
     film.stops[0]!.photoIds = ['a', 'b', 'c', 'd', 'e'];
     const hold = buildTimeline(film, viewport).segments[1]!;
-    expect(hold.end - hold.start).toBe(3);
+    expect(hold.end - hold.start).toBeCloseTo(2.5);
   });
 
   it('measures geometry and uses arc length rather than vertex index', () => {
@@ -150,15 +156,16 @@ describe('timeline choreography', () => {
     expect(timeline.legLengths[1]).toBeCloseTo(distanceMeters([10, 0], [11, 0]), 5);
     const move = moveSegment(timeline);
     const frame = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
-    expect(frame.vehicle!.lngLat[0]).toBeCloseTo(5, 8);
-    expect(frame.legProgress[0]).toBeCloseTo(0.5, 12);
+    expect(frame.vehicle!.lngLat[0]).toBeCloseTo(10 * frame.legProgress[0]!, 8);
+    expect(frame.legProgress[0]).toBeGreaterThan(0);
+    expect(frame.legProgress[0]).toBeLessThan(1);
     expect(frame.legProgress[1]).toBe(0);
-    expect(frame.distanceSoFar).toBeCloseTo(timeline.legLengths[0]! / 2, 5);
-    expect(frame.vehicle!.altitude).toBeCloseTo(1);
+    expect(frame.distanceSoFar).toBeCloseTo(timeline.legLengths[0]! * frame.legProgress[0]!, 5);
+    expect(frame.vehicle!.altitude).toBeCloseTo(Math.sin(Math.PI * frame.legProgress[0]!));
     const secondMove = moveSegment(timeline, 1);
     const second = frameAt(film, timeline, viewport, (secondMove.start + secondMove.end) / 2);
     expect(second.legProgress[0]).toBe(1);
-    expect(second.distanceSoFar).toBeCloseTo(timeline.legLengths[0]! + timeline.legLengths[1]! / 2, 5);
+    expect(second.distanceSoFar).toBeCloseTo(timeline.legLengths[0]! + timeline.legLengths[1]! * second.legProgress[1]!, 5);
     expect(second.reachedStops).toBe(2);
   });
 
@@ -228,6 +235,85 @@ describe('timeline choreography', () => {
   });
 });
 
+describe('pass-through stops', () => {
+  it('keeps speed and camera derivatives continuous without a zoom bounce at a zero-hold stop', () => {
+    const film = makeFilm([[0, 0], [1, 0], [4, 2]]);
+    film.legs[0]!.duration = 3;
+    film.legs[0]!.zoom = 5;
+    film.legs[1]!.duration = 6;
+    film.legs[1]!.zoom = 3;
+    film.settings.terrain3d = true;
+    const timeline = buildTimeline(film, viewport);
+    const boundary = moveSegment(timeline).end;
+    expect(moveSegment(timeline, 1).start).toBe(boundary);
+    expect(timeline.segments.some((segment) => segment.kind === 'hold')).toBe(false);
+    const incomingSpeed = vehicleSpeed(film, timeline, boundary - 0.002);
+    const outgoingSpeed = vehicleSpeed(film, timeline, boundary + 0.001);
+    expect(incomingSpeed).toBeGreaterThan(1000);
+    expect(outgoingSpeed).toBeGreaterThan(1000);
+    expect(Math.abs(Math.log(outgoingSpeed / incomingSpeed))).toBeLessThan(0.01);
+    const before = frameAt(film, timeline, viewport, boundary - 0.0001);
+    const at = frameAt(film, timeline, viewport, boundary);
+    const after = frameAt(film, timeline, viewport, boundary + 0.0001);
+    expect(before.reachedStops).toBe(1);
+    expect(at.reachedStops).toBe(2);
+    expect(at.activeStop).toBeNull();
+    expect(at.vehicle!.legIndex).toBe(1);
+    const zoomIncoming = (at.camera.zoom - before.camera.zoom) / 0.0001;
+    const zoomOutgoing = (after.camera.zoom - at.camera.zoom) / 0.0001;
+    expect(Math.abs(zoomIncoming - zoomOutgoing)).toBeLessThan(0.01);
+    for (const axis of [0, 1] as const) {
+      const incoming = (at.camera.center[axis] - before.camera.center[axis]) / 0.0001;
+      const outgoing = (after.camera.center[axis] - at.camera.center[axis]) / 0.0001;
+      expect(Math.abs(incoming - outgoing)).toBeLessThan(0.01);
+    }
+    const zoomDeltas: number[] = [];
+    let previous = frameAt(film, timeline, viewport, boundary - 0.3).camera.zoom;
+    for (let index = 1; index <= 36; index++) {
+      const zoom = frameAt(film, timeline, viewport, boundary - 0.3 + index / 60).camera.zoom;
+      zoomDeltas.push(zoom - previous);
+      previous = zoom;
+    }
+    expect(zoomDeltas.some((delta) => delta > 0.000001) && zoomDeltas.some((delta) => delta < -0.000001)).toBe(false);
+    assertContinuous(film);
+  });
+
+  it('eases only at the first departure and final arrival of an uninterrupted chain', () => {
+    const film = makeFilm([[0, 0], [1, 0], [3, 0]]);
+    const timeline = buildTimeline(film, viewport);
+    const first = moveSegment(timeline);
+    const last = moveSegment(timeline, 1);
+    expect(vehicleSpeed(film, timeline, first.start)).toBeLessThan(vehicleSpeed(film, timeline, first.start + 0.3) * 0.01);
+    expect(vehicleSpeed(film, timeline, last.end - 0.002)).toBeLessThan(vehicleSpeed(film, timeline, last.end - 0.3) * 0.01);
+    expect(vehicleSpeed(film, timeline, first.end - 0.002)).toBeGreaterThan(1000);
+    expect(vehicleSpeed(film, timeline, last.start + 0.001)).toBeGreaterThan(1000);
+  });
+
+  it('still holds for photos and explicit pauses, with easing around each real hold', () => {
+    const film = makeFilm([[0, 0], [1, 0], [2, 0]]);
+    film.stops[1]!.photoIds = ['first', 'second'];
+    let timeline = buildTimeline(film, viewport);
+    const hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
+    expect(hold.stopIndex).toBe(1);
+    expect(hold.end - hold.start).toBeCloseTo(1.2);
+    const held = frameAt(film, timeline, viewport, (hold.start + hold.end) / 2);
+    expect(held.activeStop).toBe(1);
+    expect(held.reachedStops).toBe(2);
+    expect(held.vehicle).toBeNull();
+    const first = moveSegment(timeline);
+    const next = moveSegment(timeline, 1);
+    expect(vehicleSpeed(film, timeline, first.end - 0.002)).toBeLessThan(vehicleSpeed(film, timeline, first.end - 0.3) * 0.01);
+    expect(vehicleSpeed(film, timeline, next.start)).toBeLessThan(vehicleSpeed(film, timeline, next.start + 0.3) * 0.01);
+    assertContinuous(film);
+    film.stops[1]!.pause = 2.25;
+    timeline = buildTimeline(film, viewport);
+    expect(moveSegment(timeline, 1).start - moveSegment(timeline).end).toBeCloseTo(2.25);
+    film.stops[1]!.pause = 0;
+    timeline = buildTimeline(film, viewport);
+    expect(moveSegment(timeline, 1).start).toBe(moveSegment(timeline).end);
+  });
+});
+
 describe('camera framing', () => {
   it.each(['auto', 'follow', 'overview'] as const)('has continuous %s camera movement at 60fps and segment boundaries', (mode) => {
     const film = curvedRoad();
@@ -258,7 +344,8 @@ describe('camera framing', () => {
         longitude = unwrapLongitude(frame.camera.center[0], longitude);
       }
       const arrival = frameAt(film, timeline, viewport, move.end);
-      expect(arrival.activeStop).toBe(index + 1);
+      expect(arrival.reachedStops).toBe(index + 2);
+      expect(arrival.activeStop).toBeNull();
       expect(longitude).toBeCloseTo(expectedEnds[index]!, 8);
       expect(unwrapLongitude(arrival.camera.center[0], expectedEnds[index]!)).toBeCloseTo(expectedEnds[index]!, 8);
     });
@@ -363,6 +450,37 @@ describe('camera framing', () => {
     expect(middle.camera.zoom).toBe(10);
     expect(middle.camera.center[0]).toBeCloseTo(middle.vehicle!.lngLat[0]);
     expect(middle.camera.center[1]).toBeCloseTo(middle.vehicle!.lngLat[1]);
+  });
+});
+
+describe('wider framing', () => {
+  it('gives arrival views twice the original map span, without adding a follow zoom boost', () => {
+    const film = makeFilm([[0, 0], [1, 0]]);
+    film.stops[0]!.pause = 0.5;
+    film.legs[0]!.camera = 'follow';
+    const timeline = buildTimeline(film, viewport);
+    const hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
+    const arrival = frameAt(film, timeline, viewport, hold.start);
+    const offset = screenOffset(arrival, film.stops[1]!.lngLat, viewport);
+    expect(Math.abs(offset[0])).toBeGreaterThan(0.2);
+    expect(Math.abs(offset[0])).toBeLessThan(0.25);
+    expect(arrival.camera.zoom).toBeGreaterThanOrEqual(2);
+    expect(arrival.camera.zoom).toBeLessThanOrEqual(12);
+    const move = moveSegment(timeline);
+    const following = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+    expect(following.camera.zoom).toBeLessThanOrEqual(arrival.camera.zoom);
+  });
+
+  it('comfortably shows both endpoints of a long flight at cruise', () => {
+    const film = makeFilm([[139.69, 35.68], [-118.24, 34.05]]);
+    const timeline = buildTimeline(film, viewport);
+    const move = moveSegment(timeline);
+    const frame = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+    for (const stop of film.stops) {
+      const offset = screenOffset(frame, stop.lngLat, viewport);
+      expect(Math.abs(offset[0])).toBeLessThan(0.4);
+      expect(Math.abs(offset[1])).toBeLessThan(0.4);
+    }
   });
 });
 
