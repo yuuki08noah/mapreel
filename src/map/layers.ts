@@ -21,6 +21,8 @@ export const TRAIL_SOURCE = 'route-trail';
 export const LIVE_SOURCE = 'route-live';
 export const STOPS_SOURCE = 'stops';
 export const PHOTOS_SOURCE = 'stop-photos';
+/** The vehicle as a map point; only filled while the custom vehicle layer is not used. */
+export const VEHICLE_SOURCE = 'vehicle-point';
 
 export const LAYER = {
   countryVisited: 'country-visited',
@@ -35,6 +37,8 @@ export const LAYER = {
   /** Custom layers, added by the scene after the style loads: they cannot be part of a style document. */
   liveTip: 'route-live-tip',
   vehicle: 'vehicle',
+  /** Plain stand-in for the custom vehicle layer. */
+  vehicleIcon: 'vehicle-icon',
   stopPhotos: 'stop-photos',
   stopLabels: 'stop-labels',
   activeStopLabel: 'stop-label-active',
@@ -73,9 +77,11 @@ function visibility(visible: boolean): 'visible' | 'none' {
   return visible ? 'visible' : 'none';
 }
 
-/** Fill opacity of the country layer: `opacity` for countries marked visited, nothing for the rest. */
-export function visitedFillOpacity(opacity: number): ExpressionSpecification {
-  return ['case', isVisited, opacity, 0];
+/** Fill opacity of the country layer: the palette's opacity for countries marked visited, fading out where it says. */
+export function visitedFillOpacity(palette: StylePalette): ExpressionSpecification {
+  const visited: ExpressionSpecification = ['case', isVisited, palette.visitedOpacity, 0];
+  const fade = palette.visitedFade;
+  return fade ? ['interpolate', ['linear'], ['zoom'], fade[0], visited, fade[1], 0] : visited;
 }
 
 function casingColor(palette: StylePalette, settings: FilmSettings): string {
@@ -137,6 +143,20 @@ function stopLayers(palette: StylePalette, settings: FilmSettings): LayerSpecifi
       },
     },
     {
+      id: LAYER.vehicleIcon,
+      type: 'symbol',
+      source: VEHICLE_SOURCE,
+      layout: {
+        'icon-image': ['get', 'image'],
+        'icon-rotate': ['get', 'bearing'],
+        'icon-size': ['get', 'size'],
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'map',
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+    },
+    {
       id: LAYER.stopPhotos,
       type: 'symbol',
       source: PHOTOS_SOURCE,
@@ -178,6 +198,7 @@ export interface SceneData {
   live: FeatureCollection;
   stops: FeatureCollection;
   photos: FeatureCollection;
+  vehicle: FeatureCollection;
   /** Country shapes for the visited fill; empty until the atlas has loaded. */
   countries: FeatureCollection;
   reachedStops: number;
@@ -195,7 +216,7 @@ export function composeStyle(base: BaseStyle, settings: FilmSettings, data: Scen
       type: 'fill',
       source: COUNTRIES_SOURCE,
       layout: { visibility: visibility(settings.countryFill) },
-      paint: { 'fill-color': settings.countryFillColor, 'fill-opacity': visitedFillOpacity(palette.visitedOpacity) },
+      paint: { 'fill-color': settings.countryFillColor, 'fill-opacity': visitedFillOpacity(palette) },
     });
   }
   if (base.reliefBeforeId !== null && palette.relief) {
@@ -231,6 +252,7 @@ export function composeStyle(base: BaseStyle, settings: FilmSettings, data: Scen
       [LIVE_SOURCE]: { type: 'geojson', data: data.live },
       [STOPS_SOURCE]: { type: 'geojson', data: data.stops },
       [PHOTOS_SOURCE]: { type: 'geojson', data: data.photos },
+      [VEHICLE_SOURCE]: { type: 'geojson', data: data.vehicle },
     },
     layers,
   };

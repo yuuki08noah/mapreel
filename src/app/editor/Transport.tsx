@@ -1,6 +1,7 @@
 import { memo, useImperativeHandle, useMemo, useRef, type Ref } from 'react';
 import type { Timeline } from '../../core/timeline';
-import { Icon, IconButton } from '../ui';
+import { routeSearchLabel, useEditor } from '../store';
+import { Icon, IconButton, Spinner } from '../ui';
 import { formatClock } from './labels';
 
 export interface TransportHandle {
@@ -19,6 +20,8 @@ interface TransportProps {
 }
 
 export const Transport = memo(function Transport({ ref, timeline, playing, previewing, onToggle, onSeek, onStop }: TransportProps) {
+  const routeSearch = useEditor((state) => routeSearchLabel(state.film));
+  const waitingToPlay = useEditor((state) => state.waitingToPlay);
   const duration = timeline?.duration ?? 0;
   const trackRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -64,7 +67,22 @@ export const Transport = memo(function Transport({ ref, timeline, playing, previ
 
   return (
     <div className="transport">
-      <IconButton className="transport__play" label={playing ? '일시정지 (Space)' : '재생 (Space)'} icon={playing ? 'pause' : 'play'} disabled={disabled} onClick={onToggle} />
+      {routeSearch && !playing ? (
+        <button
+          type="button"
+          className="transport__wait"
+          aria-pressed={waitingToPlay}
+          title={waitingToPlay ? '길을 다 찾으면 바로 재생해요. 다시 누르면 취소 (Space)' : '누르면 길을 다 찾는 대로 재생해요 (Space)'}
+          disabled={disabled}
+          onClick={onToggle}
+        >
+          {waitingToPlay ? <Icon name="play" size={14} /> : null}
+          <Spinner size={14} />
+          {routeSearch}
+        </button>
+      ) : (
+        <IconButton className="transport__play" label={playing ? '일시정지 (Space)' : '재생 (Space)'} icon={playing ? 'pause' : 'play'} disabled={disabled} onClick={onToggle} />
+      )}
       <div className="transport__track" ref={trackRef} data-disabled={disabled || undefined}>
         <div className="transport__segments" aria-hidden="true">
           {segments}

@@ -1,6 +1,6 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import { travelDistanceMeters } from '../../core/geo';
 import type { FilmSettings, Leg, LngLat, Stop } from '../../core/types';
-import { distanceKm, pathLengthKm } from '../geo';
 import { editorSession, useEditor } from '../store';
 import { Icon, IconButton, Tooltip } from '../ui';
 import { PenIcon } from './drawing';
@@ -92,7 +92,7 @@ interface LegRowProps {
 }
 
 const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, units, from, to }: LegRowProps) {
-  const kilometers = leg.geometry.length >= 2 ? pathLengthKm(leg.geometry) : distanceKm(from, to);
+  const kilometers = travelDistanceMeters(leg.mode, from, to, leg.geometry) / 1000;
   const drawLabel = leg.drawn ? '다시 그리기' : '직접 그리기';
   return (
     <div
@@ -370,8 +370,7 @@ export function StopList() {
 
   let totalKilometers = 0;
   for (let index = 0; index < legs.length; index++) {
-    const leg = legs[index];
-    totalKilometers += leg.geometry.length >= 2 ? pathLengthKm(leg.geometry) : distanceKm(stops[index].lngLat, stops[index + 1].lngLat);
+    totalKilometers += travelDistanceMeters(legs[index].mode, stops[index].lngLat, stops[index + 1].lngLat, legs[index].geometry) / 1000;
   }
 
   return (

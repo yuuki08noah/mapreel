@@ -28,6 +28,7 @@ import {
   STATE_REACHED_STOPS,
   STOPS_SOURCE,
   STOP_HIT_LAYERS,
+  VEHICLE_SOURCE,
   TERRAIN_SPEC,
   applyCountryFill,
   applyLabelVisibility,
@@ -45,7 +46,7 @@ import { PartialPath, buildLegPath, chunkSizeFor, vertexIndexAt, type LegPath } 
 import { SpaceBackdrop } from './spaceBackdrop';
 import { settledWithinLimits, styleLoaded, type StartupLimits } from './startup';
 import { CLASSIC_DETAIL_MIN_ZOOM, CLASSIC_DETAIL_SOURCE, COUNTRIES_SOURCE, LOCAL_IDEOGRAPH_FONT_FAMILY, loadBaseStyle, type BaseStyle } from './styles';
-import type { DrawableVehicle } from './vehicleIcons';
+import { MAX_ALTITUDE_SCALE, parseVehicleImageId, renderVehicleIcon, vehicleImageId, type DrawableVehicle } from './vehicleIcons';
 
 export { attributionFor } from './attribution';
 
@@ -102,6 +103,16 @@ type ClassicDetail = typeof classicDetail;
 /** A hidden tab gets no animation frames, which MapLibre needs to load a style; startup clocks wait with it. */
 const tabHidden = (): boolean => document.visibilityState === 'hidden';
 
+/**
+ * Once a custom WebGL layer has failed, this scene and every later one in the session draw the route tip, vehicle and
+ * backdrop with MapLibre's own layers. `?simplemap=1` starts that way, to compare on a device whose WebGL misbehaves.
+ */
+let plainLayersOnly = typeof location !== 'undefined' && new URLSearchParams(location.search).get('simplemap') === '1';
+
+function cssColor([red, green, blue]: readonly [number, number, number]): string {
+  return `rgb(${Math.round(red * 255)}, ${Math.round(green * 255)}, ${Math.round(blue * 255)})`;
+}
+
 async function loadBaseStyleOrClassic(id: MapStyleId): Promise<BaseStyle> {
   try {
     return await loadBaseStyle(id);
@@ -138,8 +149,8 @@ export class MapScene {
 
   private readonly mapInstance: MapLibreMap;
   private readonly photos: PhotoResolver | undefined;
-  private readonly backdrop = new SpaceBackdrop();
-  private readonly live = new LiveOverlay(LAYER.liveTip, LAYER.vehicle);
+  private readonly backdrop = new SpaceBackdrop((error) => this.abandonCustomLayers(error));
+  private readonly live = new LiveOverlay(LAYER.liveTip, LAYER.vehicle, (error) => this.abandonCustomLayers(error));
   /** Photo markers, kept so a style swap can restore them without redrawing. */
   private readonly images = new Map<string, RasterImage>();
   private readonly failedPhotos = new Set<string>();
@@ -156,6 +167,12 @@ export class MapScene {
   /** Style loaded, sources resolved: data and state calls are safe. */
   private ready = false;
   private destroyed = false;
+  /** The context was lost with a loaded style, which has to be laid out again once the context is back. */
+  private restyleOnRestore = false;
+  /** Route tip and vehicle go through MapLibre's own layers and the custom layers are left out; see `plainLayersOnly`. */
+  private plain = plainLayersOnly;
+  /** Added to every frame's zoom, so a container of any size shows the ground the frame was planned to show. */
+  private zoomOffset = 0;
   private readonly redrawChannel = new MessageChannel();
   private redrawQueued = false;
   /** renderedIdle calls currently waiting. */
@@ -180,6 +197,7 @@ export class MapScene {
   private liveSource: GeoJSONSource | null = null;
   private stopsSource: GeoJSONSource | null = null;
   private photosSource: GeoJSONSource | null = null;
+  private vehicleSource: GeoJSONSource | null = null;
 
   // Objects below are mutated in place every frame and handed to MapLibre again; nothing is allocated per frame.
   private readonly partial = new PartialPath();
@@ -200,6 +218,10 @@ export class MapScene {
   private liveDirty = false;
   private readonly liveFeatures: Feature[] = [];
   private readonly liveData: FeatureCollection = { type: 'FeatureCollection', features: this.liveFeatures };
+  private readonly vehicleProperties = { image: '', bearing: 0, size: 1 };
+  private readonly vehicleFeature: Feature<Point> = { type: 'Feature', properties: this.vehicleProperties, geometry: { type: 'Point', coordinates: [0, 0] } };
+  private readonly vehicleFeatures: Feature[] = [];
+  private readonly vehicleData: FeatureCollection = { type: 'FeatureCollection', features: this.vehicleFeatures };
   private readonly camera = { center: [0, 0] as LngLat, zoom: 0, bearing: 0, pitch: 0 };
   private readonly routeTarget = { source: ROUTE_SOURCE, id: 0 };
   private readonly countryTarget = { source: COUNTRIES_SOURCE, id: 0 };
@@ -233,6 +255,7 @@ export class MapScene {
     this.interactive = options.interactive;
     this.photos = options.photos;
     this.backdrop.setColors(base.palette);
+    options.container.style.backgroundColor = cssColor(base.palette.space);
     this.live.setLine(options.settings.lineColor, options.settings.lineWidth);
     this.live.setGlobe(options.settings.projection === 'globe');
     this.mapInstance = new MapLibreMap({
@@ -267,6 +290,8 @@ export class MapScene {
       if (this.idleWaits > 0 && map.loaded() && this.followUpRedraws++ < MAX_FOLLOW_UP_REDRAWS) this.queueRedraw();
     };
     map.on('error', this.handleError);
+    map.on('webglcontextlost', this.handleContextLost);
+    map.on('webglcontextrestored', this.handleContextRestored);
     this.setInteractive(options.interactive);
   }
 
@@ -302,9 +327,10 @@ export class MapScene {
     this.frame = f;
     const camera = this.camera;
     const next = f.camera;
+    const zoom = next.zoom + this.zoomOffset;
     if (
       !this.cameraApplied ||
-      camera.zoom !== next.zoom ||
+      camera.zoom !== zoom ||
       camera.bearing !== next.bearing ||
       camera.pitch !== next.pitch ||
       camera.center[0] !== next.center[0] ||
@@ -312,7 +338,7 @@ export class MapScene {
     ) {
       camera.center[0] = next.center[0];
       camera.center[1] = next.center[1];
-      camera.zoom = next.zoom;
+      camera.zoom = zoom;
       camera.bearing = next.bearing;
       camera.pitch = next.pitch;
       this.applyingCamera = true;
@@ -369,7 +395,7 @@ export class MapScene {
     this.redrawChannel.port2.postMessage(null);
   };
 
-  /** Container CSS pixels for a coordinate (canonical viewport space, before any CSS scaling of the host). */
+  /** Container CSS pixels for a coordinate. */
   project(lngLat: [number, number]): [number, number] {
     const point = this.mapInstance.project(lngLat);
     return [point.x, point.y];
@@ -384,8 +410,20 @@ export class MapScene {
     return this.mapInstance.getCanvas();
   }
 
-  resize(): void {
-    this.mapInstance.resize();
+  /**
+   * Lays the map out at its container's current size. `frameScale` is container pixels per pixel of the viewport the
+   * frames are planned for; the camera zooms by its log2, so any container size shows the same ground.
+   */
+  fitContainer(frameScale: number): void {
+    if (this.destroyed || !(frameScale > 0)) return;
+    const map = this.mapInstance;
+    map.resize();
+    const zoomOffset = Math.log2(frameScale);
+    const shift = zoomOffset - this.zoomOffset;
+    if (shift === 0) return;
+    this.zoomOffset = zoomOffset;
+    // Whatever the camera shows now, a frame or the user's own view, it keeps showing at the new size.
+    map.jumpTo({ zoom: map.getZoom() + shift });
   }
 
   /** Enables/disables user pan/zoom/rotate (off during playback). */
@@ -496,6 +534,7 @@ export class MapScene {
     this.base = base;
     this.atlas ??= base.atlas;
     this.backdrop.setColors(base.palette);
+    map.getContainer().style.backgroundColor = cssColor(base.palette.space);
     const loaded = styleLoaded(map, { timeoutMs: STARTUP_TIMEOUT_MS, paused: tabHidden });
     map.setStyle(this.composeCurrentStyle(), { diff: false });
     // destroy() during the swap must not leave setSettings callers waiting.
@@ -510,6 +549,7 @@ export class MapScene {
       route: this.routeData,
       live: this.liveData,
       stops: this.stopsData,
+      vehicle: this.vehicleData,
       photos: this.photosData,
       countries: this.atlas ? this.atlas.shapes : EMPTY_COLLECTION,
       reachedStops: this.appliedReached,
@@ -519,14 +559,17 @@ export class MapScene {
 
   private onStyleLoad(): void {
     const map = this.mapInstance;
-    map.addLayer(this.live.tipLayer, LAYER.stopPoints);
-    map.addLayer(this.live.vehicleLayer, LAYER.stopPhotos);
-    map.addLayer(this.backdrop);
+    if (!this.plain) {
+      map.addLayer(this.live.tipLayer, LAYER.stopPoints);
+      map.addLayer(this.live.vehicleLayer, LAYER.stopPhotos);
+      map.addLayer(this.backdrop);
+    }
     this.routeSource = map.getSource<GeoJSONSource>(ROUTE_SOURCE) ?? null;
     this.trailSource = map.getSource<GeoJSONSource>(TRAIL_SOURCE) ?? null;
     this.liveSource = map.getSource<GeoJSONSource>(LIVE_SOURCE) ?? null;
     this.stopsSource = map.getSource<GeoJSONSource>(STOPS_SOURCE) ?? null;
     this.photosSource = map.getSource<GeoJSONSource>(PHOTOS_SOURCE) ?? null;
+    this.vehicleSource = map.getSource<GeoJSONSource>(VEHICLE_SOURCE) ?? null;
 
     // A new style starts without feature state, trail pieces, close-up layers or anything on its way to the live source.
     this.appliedDone.fill(-1);
@@ -538,6 +581,9 @@ export class MapScene {
     this.liveDirty = false;
     this.liveSent.path = null;
     this.liveLanded.path = null;
+    // Its global state is what the style document says, which after a lost context is not what was set last.
+    this.appliedReached = -1;
+    this.appliedActiveStop = -2;
     this.detailState = 'off';
     this.ready = true;
 
@@ -545,6 +591,7 @@ export class MapScene {
     else this.syncProgress(false);
     this.syncCountries();
     this.syncDetail();
+    if (this.plain) this.pushVehicle();
   }
 
   // ---- film data ------------------------------------------------------------------------------
@@ -704,6 +751,7 @@ export class MapScene {
     }
     this.flushLive();
     this.syncTipPatch();
+    if (overlayChanged && this.plain) this.pushVehicle();
     // The camera may be standing still while the vehicle or the tip moves.
     if (liveChanged || overlayChanged) map.triggerRepaint();
   }
@@ -711,9 +759,11 @@ export class MapScene {
   /**
    * Hands the live line to the map, one version at a time: while one is on its way through the worker the next
    * waits, so it is always known exactly how far the line on screen reaches and the overlay can draw the rest.
+   * Without the overlay there is no rest to draw, and every version is handed over as soon as it exists.
    */
   private flushLive(): void {
-    if (!this.liveSettled() || !this.liveDirty) return;
+    const settled = this.liveSettled();
+    if (!this.liveDirty || (!settled && !this.plain)) return;
     this.liveDirty = false;
     this.liveInFlight = true;
     const sent = this.liveSent;
@@ -746,7 +796,7 @@ export class MapScene {
   private syncTipPatch(): void {
     const upToDate = !this.liveInFlight && !this.liveDirty;
     // Dashes are laid out along the whole line by the map; a stretch drawn apart from it could not continue them.
-    const wanted = this.appliedLiveLine && !upToDate && this.settings.lineStyle !== 'dashed';
+    const wanted = this.appliedLiveLine && !upToDate && !this.plain && this.settings.lineStyle !== 'dashed';
     planTipPatch(this.live.patch, wanted ? this.legPaths[this.appliedActiveLeg] : null, this.partial, this.liveLanded);
   }
 
@@ -777,6 +827,57 @@ export class MapScene {
     this.trailChunks = chunks;
     this.overlapFeature.geometry.coordinates = path && chunks > 0 ? path.coordinates.slice((chunks - 1) * chunkSize, chunks * chunkSize + 1) : [];
     if (diff.removeAll || diff.add || diff.remove) this.trailSource?.updateData(diff);
+  }
+
+  /** The plain stand-in for the overlay's vehicle: a map point, which reaches the screen through the worker like the line. */
+  private pushVehicle(): void {
+    const drawn = this.live.vehicle;
+    const features = this.vehicleFeatures;
+    features.length = 0;
+    if (drawn.kind !== null) {
+      const coordinates = this.vehicleFeature.geometry.coordinates;
+      coordinates[0] = drawn.lngLat[0];
+      coordinates[1] = drawn.lngLat[1];
+      const properties = this.vehicleProperties;
+      properties.image = vehicleImageId(drawn.kind);
+      properties.bearing = drawn.bearing;
+      properties.size = 1 + (MAX_ALTITUDE_SCALE - 1) * Math.min(Math.max(drawn.altitude, 0), 1);
+      features.push(this.vehicleFeature);
+    }
+    this.vehicleSource?.setData(this.vehicleData);
+  }
+
+  // ---- custom layer failure -------------------------------------------------------------------
+
+  /**
+   * A custom layer threw, left a WebGL error or lost its context. Real mobile GPUs differ in ways no test here can
+   * reach, so instead of drawing nothing the scene switches to plain map layers for good.
+   */
+  private abandonCustomLayers(error: unknown): void {
+    if (this.plain || this.destroyed) return;
+    this.plain = true;
+    if (!plainLayersOnly) {
+      plainLayersOnly = true;
+      console.warn('custom map layers failed; the route and vehicle are drawn with plain map layers from now on', error);
+    }
+    // Never from inside MapLibre's render or event dispatch, where the failure was met.
+    queueMicrotask(() => this.dropCustomLayers());
+  }
+
+  private dropCustomLayers(): void {
+    if (this.destroyed) return;
+    const map = this.mapInstance;
+    // A style still loading has none yet and is not given any.
+    if (this.ready) {
+      for (const layerId of [LAYER.liveTip, LAYER.vehicle, this.backdrop.id]) {
+        if (map.getLayer(layerId)) map.removeLayer(layerId);
+      }
+    }
+    this.live.patch.path = null;
+    this.liveDirty = true;
+    this.flushLive();
+    this.pushVehicle();
+    map.triggerRepaint();
   }
 
   // ---- visited countries ----------------------------------------------------------------------
@@ -848,6 +949,11 @@ export class MapScene {
     const known = this.images.get(imageId);
     if (known) {
       this.addImage(imageId, known);
+      return;
+    }
+    const vehicle = parseVehicleImageId(imageId);
+    if (vehicle) {
+      this.addImage(imageId, renderVehicleIcon(vehicle, this.mapInstance.getPixelRatio()));
       return;
     }
     const photo = parsePhotoImageId(imageId);
@@ -923,6 +1029,22 @@ export class MapScene {
     if (event.sourceId === CLASSIC_DETAIL_SOURCE) queueMicrotask(() => this.dropDetail());
   };
 
+  private readonly handleContextLost = (): void => {
+    this.restyleOnRestore = this.ready;
+    this.ready = false;
+    this.abandonCustomLayers(new Error('the WebGL context was lost'));
+  };
+
+  /**
+   * MapLibre rebuilds the style from a snapshot taken at the loss: new source objects, no feature state, global state
+   * as the document had it. The scene lays its own style out again instead, as it would for a new one.
+   */
+  private readonly handleContextRestored = (): void => {
+    if (!this.restyleOnRestore || this.destroyed) return;
+    this.restyleOnRestore = false;
+    this.swapStyle(this.base).catch((error: unknown) => console.warn('the map could not be drawn again after its WebGL context was lost', error));
+  };
+
   // ---- classic close-up -----------------------------------------------------------------------
 
   /**
@@ -960,7 +1082,7 @@ export class MapScene {
     if (this.detailState !== 'added' || !this.detail || !this.ready) return false;
     const map = this.mapInstance;
     if (map.getZoom() < CLASSIC_DETAIL_MIN_ZOOM || !map.isSourceLoaded(CLASSIC_DETAIL_SOURCE)) return false;
-    this.detail.revealClassicDetail(map, this.base.palette.visitedOpacity);
+    this.detail.revealClassicDetail(map);
     this.detailState = 'shown';
     return true;
   }
@@ -969,6 +1091,6 @@ export class MapScene {
     this.detailRetryAt = performance.now() + DETAIL_RETRY_MS;
     const shown = this.detailState === 'added' || this.detailState === 'shown';
     this.detailState = 'off';
-    if (shown && this.detail && this.ready && !this.destroyed) this.detail.removeClassicDetail(this.mapInstance, this.base.palette.visitedOpacity);
+    if (shown && this.detail && this.ready && !this.destroyed) this.detail.removeClassicDetail(this.mapInstance);
   }
 }

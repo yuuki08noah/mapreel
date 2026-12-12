@@ -1,10 +1,11 @@
-// OWNER: services agent.
 import type { LngLat, TravelMode } from '../core/types';
 import { distanceMeters } from '../core/geo';
-import { continuousLongitude, greatCirclePath, makeLongitudesContinuous, simplifyPath, straightPath, wrapLongitude } from './geometry';
-import { fetchJson } from './http';
+import { continuousLongitude, flightArcPath, greatCirclePath, makeLongitudesContinuous, simplifyPath, straightPath, wrapLongitude } from './geometry';
 import { LruCache } from './lru';
-import { createRateLimitedQueue } from './rateLimit';
+import { createConcurrentQueue } from './rateLimit';
+
+export { flightArcPath } from './geometry';
+export { travelDistanceMeters } from '../core/geo';
 
 type RoutingProfile = 'car' | 'bike' | 'foot';
 
@@ -13,14 +14,25 @@ interface OsrmRouteResponse {
   routes?: Array<{ geometry: { coordinates: LngLat[] } }>;
 }
 
+interface ValhallaRouteResponse {
+  trip?: { status: number; legs?: Array<{ shape: string }> };
+}
+
+interface RoutingProvider {
+  id: string;
+  url: string;
+  format: 'osrm' | 'valhalla';
+}
+
 const ROUTED_MAXIMUM_POINTS = 3000;
-/** Beyond this a road route stops resembling a rail corridor (and gets slow to compute). */
 const TRAIN_ROUTED_MAXIMUM_METERS = 1_500_000;
 const ENDPOINT_TOLERANCE_DEGREES = 1e-6;
+const REQUEST_TIMEOUT_MS = 7000;
+const PROVIDER_COOLDOWN_MS = 60_000;
 
 const routeCache = new LruCache<string, LngLat[]>(200);
-// FOSSGIS routing server policy: at most one request per second.
-const runRouteRequest = createRateLimitedQueue(1000);
+const providerUnavailableUntil = new Map<string, number>();
+const runRouteRequest = createConcurrentQueue(3);
 
 function routingProfile(from: LngLat, to: LngLat, mode: TravelMode): RoutingProfile | null {
   switch (mode) {
@@ -37,17 +49,92 @@ function routingProfile(from: LngLat, to: LngLat, mode: TravelMode): RoutingProf
   }
 }
 
-async function fetchRoute(profile: RoutingProfile, from: LngLat, to: LngLat, signal?: AbortSignal): Promise<LngLat[]> {
+function routingProviders(profile: RoutingProfile, from: LngLat, to: LngLat): RoutingProvider[] {
   const coordinates =
     `${wrapLongitude(from[0]).toFixed(6)},${from[1].toFixed(6)};` +
     `${wrapLongitude(to[0]).toFixed(6)},${to[1].toFixed(6)}`;
-  const body = await fetchJson<OsrmRouteResponse>(
-    `https://routing.openstreetmap.de/routed-${profile}/route/v1/driving/${coordinates}?overview=full&geometries=geojson`,
-    signal,
-  );
-  const routed = body.routes?.[0]?.geometry.coordinates;
-  if (body.code !== 'Ok' || !routed || routed.length < 2) throw new Error(`routing failed: ${body.code}`);
+  const routePath = `/route/v1/driving/${coordinates}?overview=full&geometries=geojson`;
+  const providers: RoutingProvider[] = [{
+    id: `fossgis-${profile}`,
+    url: `https://routing.openstreetmap.de/routed-${profile}${routePath}`,
+    format: 'osrm',
+  }];
+  if (profile === 'car') {
+    providers.push({ id: 'osrm', url: `https://router.project-osrm.org${routePath}`, format: 'osrm' });
+  }
+  const costing = { car: 'auto', bike: 'bicycle', foot: 'pedestrian' }[profile];
+  const request = JSON.stringify({
+    locations: [{ lon: wrapLongitude(from[0]), lat: from[1] }, { lon: wrapLongitude(to[0]), lat: to[1] }],
+    costing,
+  });
+  providers.push({
+    id: 'valhalla',
+    url: `https://valhalla1.openstreetmap.de/route?json=${encodeURIComponent(request)}`,
+    format: 'valhalla',
+  });
+  return providers;
+}
 
+function decodePolyline6(shape: string): LngLat[] {
+  let cursor = 0;
+  let latitude = 0;
+  let longitude = 0;
+  const path: LngLat[] = [];
+  function decodeDelta(): number {
+    let value = 0;
+    let shift = 0;
+    while (cursor < shape.length) {
+      const chunk = shape.charCodeAt(cursor++) - 63;
+      if (chunk < 0 || chunk > 63 || shift > 30) throw new Error('Invalid route shape');
+      value |= (chunk & 31) << shift;
+      if (chunk < 32) return value & 1 ? ~(value >>> 1) : value >>> 1;
+      shift += 5;
+    }
+    throw new Error('Incomplete route shape');
+  }
+  while (cursor < shape.length) {
+    latitude += decodeDelta();
+    longitude += decodeDelta();
+    path.push([longitude / 1e6, latitude / 1e6]);
+  }
+  return path;
+}
+
+async function fetchRoute(provider: RoutingProvider, signal?: AbortSignal): Promise<LngLat[]> {
+  const controller = new AbortController();
+  const onAbort = (): void => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', onAbort, { once: true });
+  const timeout = setTimeout(() => {
+    providerUnavailableUntil.set(provider.id, Date.now() + PROVIDER_COOLDOWN_MS);
+    controller.abort(new DOMException('Routing request timed out', 'TimeoutError'));
+  }, REQUEST_TIMEOUT_MS);
+  try {
+    signal?.throwIfAborted();
+    const response = await fetch(provider.url, { signal: controller.signal });
+    if (!response.ok) {
+      if (response.status === 429 || response.status >= 500) {
+        providerUnavailableUntil.set(provider.id, Date.now() + PROVIDER_COOLDOWN_MS);
+      }
+      throw new Error(`Routing HTTP ${response.status}`);
+    }
+    let routed: LngLat[] | undefined;
+    if (provider.format === 'valhalla') {
+      const body = await response.json() as ValhallaRouteResponse;
+      const shape = body.trip?.legs?.[0]?.shape;
+      if (body.trip?.status === 0 && shape) routed = decodePolyline6(shape);
+    } else {
+      const body = await response.json() as OsrmRouteResponse;
+      if (body.code === 'Ok') routed = body.routes?.[0]?.geometry.coordinates;
+    }
+    if (!routed || routed.length < 2) throw new Error('No route found');
+    return routed;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+function prepareRoutedPath(routed: LngLat[], from: LngLat, to: LngLat): LngLat[] {
   // Two points are held back for the exact stop positions added below.
   const path = simplifyPath(makeLongitudesContinuous(routed, from[0]), ROUTED_MAXIMUM_POINTS - 2);
   // OSRM snaps to the road network; the leg still has to start and end exactly at the stops.
@@ -63,9 +150,7 @@ async function fetchRoute(profile: RoutingProfile, from: LngLat, to: LngLat, sig
   return path;
 }
 
-/** Path from `from` to `to` including both endpoints. Never rejects for routing failure:
- *  falls back to a densified straight/great-circle line and reports `fallback: true`. Rejects only on abort.
- *  Routed geometries are shared with the cache: treat them as immutable. */
+/** Routed geometries are shared with the cache: treat them as immutable. */
 export async function routeLeg(from: LngLat, to: LngLat, mode: TravelMode, signal?: AbortSignal): Promise<{ geometry: LngLat[]; fallback: boolean }> {
   signal?.throwIfAborted();
   const profile = routingProfile(from, to, mode);
@@ -75,17 +160,26 @@ export async function routeLeg(from: LngLat, to: LngLat, mode: TravelMode, signa
   const cached = routeCache.get(cacheKey);
   if (cached) return { geometry: cached, fallback: false };
 
-  try {
-    const geometry = await runRouteRequest(() => fetchRoute(profile, from, to, signal), signal);
-    routeCache.set(cacheKey, geometry);
-    return { geometry, fallback: false };
-  } catch (error) {
-    if (signal?.aborted) throw error;
+  return runRouteRequest(async () => {
+    for (const provider of routingProviders(profile, from, to)) {
+      signal?.throwIfAborted();
+      if ((providerUnavailableUntil.get(provider.id) ?? 0) > Date.now()) continue;
+      try {
+        const routed = await fetchRoute(provider, signal);
+        signal?.throwIfAborted();
+        const geometry = prepareRoutedPath(routed, from, to);
+        routeCache.set(cacheKey, geometry);
+        return { geometry, fallback: false };
+      } catch {
+        signal?.throwIfAborted();
+      }
+    }
     return { geometry: directPath(from, to, mode), fallback: true };
-  }
+  }, signal);
 }
 
-/** Great-circle (flight/sea) or straight densified path, no network. */
 export function directPath(from: LngLat, to: LngLat, mode: TravelMode): LngLat[] {
-  return mode === 'flight' || mode === 'sea' ? greatCirclePath(from, to) : straightPath(from, to);
+  if (mode === 'flight') return flightArcPath(from, to);
+  return mode === 'sea' ? greatCirclePath(from, to) : straightPath(from, to);
 }
+

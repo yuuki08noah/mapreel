@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newFilm } from '../core/defaults';
-import type { Film, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
+import type { Film, Leg, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
 import type { Place } from '../services/geocode';
-import { routeLeg } from '../services/routing';
+import { greatCirclePath } from '../services/geometry';
+import { directPath, routeLeg } from '../services/routing';
 import { deletePhotos, saveFilm, savePhotos } from '../storage/db';
-import { editorSession, recoverDrafts, routeName, saveNow, useEditor, whenSaved } from './store';
+import { editorSession, recoverDrafts, routeName, routeSearchLabel, saveNow, straightLegCount, useEditor, whenSaved } from './store';
 
 const storedFilms = vi.hoisted(() => new Map<string, unknown>());
 
-vi.mock('../services/routing', () => ({ routeLeg: vi.fn() }));
+vi.mock('../services/routing', async (importOriginal) => ({ ...(await importOriginal<object>()), routeLeg: vi.fn() }));
 vi.mock('../storage/db', () => ({
   getFilm: async (id: string) => storedFilms.get(id),
   saveFilm: vi.fn(),
@@ -243,26 +244,151 @@ describe('hand-drawn legs', () => {
 });
 
 describe('route fallback', () => {
-  it('keeps the warning and its retry after the film is reopened', async () => {
+  it('routes a straight leg again when the film is reopened, and once more 65 s later unless the film is playing', async () => {
     const { addPlace } = useEditor.getState();
     addPlace(seoul());
     addPlace(tokyo());
     const line: LngLat[] = [[126.98, 37.57], [139.76, 35.68]];
     await answer(requests[0], line, true);
+    expect(straightLegCount(film())).toBe(1);
     const filmId = film().id;
 
     useEditor.getState().closeFilm();
     await useEditor.getState().openFilm(filmId);
 
+    expect(film().legs[0]).toMatchObject({ status: 'pending', geometry: [] });
+    expect(requests).toHaveLength(2);
+    await answer(requests[1], line, true);
     const [leg] = film().legs;
     expect(leg).toMatchObject({ status: 'ok', fallback: true });
     expect(useEditor.getState().legNotices[leg.id]).toBeTruthy();
+    expect(useEditor.getState().canUndo).toBe(false);
 
-    useEditor.getState().rerouteLeg(0);
+    useEditor.getState().setPlaying(true);
+    await vi.advanceTimersByTimeAsync(65_000);
     expect(requests).toHaveLength(2);
-    await answer(requests[1], [[126.98, 37.57], [133, 40], [139.76, 35.68]]);
+    useEditor.getState().setPlaying(false);
+    await vi.advanceTimersByTimeAsync(65_000);
+
+    expect(requests).toHaveLength(3);
+    await answer(requests[2], [[126.98, 37.57], [133, 40], [139.76, 35.68]]);
     expect(film().legs[0].fallback).toBeUndefined();
     expect(useEditor.getState().legNotices).toEqual({});
+    expect(straightLegCount(film())).toBe(0);
+  });
+
+  it('sends every straight leg back to routing at once, leaving drawn legs and the undo history alone', async () => {
+    const { addPlace, drawLeg, rerouteStraightLegs } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    addPlace(paris());
+    addPlace(place('런던', -0.12, 51.5));
+    await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]], true);
+    await answer(requests[1], [[139.76, 35.68], [2.35, 48.86]], true);
+    drawLeg(2, [[1, 50]]);
+    expect(straightLegCount(film())).toBe(2);
+    expect(requests).toHaveLength(3);
+    const undoSteps = useEditor.getState().canUndo;
+
+    rerouteStraightLegs();
+
+    expect(film().legs.map((leg) => leg.status)).toEqual(['pending', 'pending', 'ok']);
+    expect(film().legs[2].drawn).toBe(true);
+    expect(requests).toHaveLength(5);
+    expect(useEditor.getState().canUndo).toBe(undoSteps);
+  });
+});
+
+describe('playback while routes load', () => {
+  it('counts the legs still waiting for a route, which keeps playback and export waiting', async () => {
+    const { addPlace } = useEditor.getState();
+    expect(routeSearchLabel(film())).toBeNull();
+    addPlace(seoul());
+    addPlace(tokyo());
+    addPlace(paris());
+    expect(routeSearchLabel(film())).toBe('길 찾는 중 0/2');
+
+    await answer(requests[1], [[139.76, 35.68], [2.35, 48.86]]);
+    expect(routeSearchLabel(film())).toBe('길 찾는 중 1/2');
+    await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]], true);
+
+    expect(routeSearchLabel(film())).toBeNull();
+  });
+
+  it('waits for the routes when play is asked for, then starts by itself', async () => {
+    const { addPlace, setPlaying } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+
+    setPlaying(true);
+
+    expect(useEditor.getState()).toMatchObject({ playing: false, waitingToPlay: true, previewing: false });
+    await answer(requests[0], [[126.98, 37.57], [133, 40], [139.76, 35.68]]);
+    expect(useEditor.getState()).toMatchObject({ playing: true, waitingToPlay: false, previewing: true });
+  });
+
+  it('cancels the wait when play is asked for again', async () => {
+    const { addPlace, setPlaying } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+
+    setPlaying(true);
+    setPlaying(true);
+
+    expect(useEditor.getState().waitingToPlay).toBe(false);
+    await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]]);
+    expect(useEditor.getState()).toMatchObject({ playing: false, previewing: false });
+  });
+
+  it('stops to wait when a leg needs its route again mid-playback, and goes on once it arrives', async () => {
+    const { addPlace, setPlaying, updateLeg } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]]);
+    setPlaying(true);
+    expect(useEditor.getState().playing).toBe(true);
+
+    updateLeg(0, { mode: 'sea' });
+
+    expect(useEditor.getState()).toMatchObject({ playing: false, waitingToPlay: true, previewing: true });
+    await answer(requests[1], [[126.98, 37.57], [133, 36], [139.76, 35.68]]);
+    expect(useEditor.getState()).toMatchObject({ playing: true, waitingToPlay: false });
+  });
+});
+
+describe('flight arcs', () => {
+  function flightLeg(id: string, from: Stop, to: Stop, geometry: LngLat[], extra?: Partial<Leg>): Leg {
+    return { id, from: from.id, to: to.id, mode: 'flight', vehicle: 'plane', geometry, status: 'ok', duration: null, zoom: null, camera: 'auto', ...extra };
+  }
+
+  it('gives a flight still on the old great circle the current arc when the film opens: saved, not an undo step', async () => {
+    const stops = [stopAt('서울', [126.98, 37.57]), stopAt('도쿄', [139.76, 35.68]), stopAt('파리', [2.35, 48.86]), stopAt('런던', [-0.12, 51.5])];
+    const lngLats = stops.map((stop) => stop.lngLat);
+    const track: LngLat[] = [lngLats[1], [100, 10], lngLats[2]];
+    const drawn: LngLat[] = [lngLats[2], [1, 52], lngLats[3]];
+    const stored: Film = {
+      ...newFilm('비행'),
+      stops,
+      legs: [
+        flightLeg('old', stops[0], stops[1], greatCirclePath(lngLats[0], lngLats[1], 100_000)),
+        flightLeg('track', stops[1], stops[2], track),
+        flightLeg('drawn', stops[2], stops[3], drawn, { drawn: true }),
+      ],
+    };
+    storedFilms.set(stored.id, stored);
+
+    await useEditor.getState().openFilm(stored.id);
+
+    expect(film().legs.map((leg) => leg.geometry)).toEqual([directPath(lngLats[0], lngLats[1], 'flight'), track, drawn]);
+    expect(useEditor.getState().canUndo).toBe(false);
+    expect(requests).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(storedFilms.get(stored.id)).toMatchObject({ legs: [{ geometry: directPath(lngLats[0], lngLats[1], 'flight') }, { geometry: track }, { geometry: drawn }] });
+
+    vi.mocked(saveFilm).mockClear();
+    await useEditor.getState().openFilm(stored.id);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(saveFilm).not.toHaveBeenCalled();
   });
 });
 

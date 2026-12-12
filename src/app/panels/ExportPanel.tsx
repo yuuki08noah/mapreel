@@ -5,7 +5,7 @@ import type { AudioRecord, FilmSettings } from '../../core/types';
 import type { ExportEstimate } from '../../render/exporter';
 import { getAudio } from '../../storage/db';
 import { createFilmAudioKeeper, storeAudioWhileWanted } from '../../storage/filmAudio';
-import { editorSession, saveNow, useEditor } from '../store';
+import { editorSession, routeSearchLabel, saveNow, useEditor } from '../store';
 import { Button, Field, Icon, IconButton, Notice, Section, Segmented, Slider } from '../ui';
 import { ExportDialog, type ExportJob } from './ExportDialog';
 import { loadExporter, type ExporterModule } from './exporterLoader';
@@ -238,7 +238,8 @@ function OutputSection() {
   if (!film) return null;
 
   const hasStops = film.stops.length > 0;
-  const routesPending = film.legs.some((leg) => leg.status === 'pending');
+  const routeSearch = routeSearchLabel(film);
+  const routesPending = routeSearch !== null;
   const blocked = !hasStops || routesPending || capability.state === 'unsupported' || capability.state === 'checking';
   const tooLarge = storage !== null && !storage.allowed;
 
@@ -293,7 +294,7 @@ function OutputSection() {
       {!hasStops ? (
         <Notice tone="info">경로에 지점을 추가하면 내보낼 수 있어요.</Notice>
       ) : routesPending ? (
-        <Notice tone="info">경로를 불러오는 구간이 있어요. 끝나면 내보낼 수 있어요.</Notice>
+        <Notice tone="info">{routeSearch} · 길을 다 찾으면 내보낼 수 있어요.</Notice>
       ) : capability.state === 'unsupported' ? (
         <Notice tone="danger">{capability.reason}</Notice>
       ) : capability.state === 'unknown' ? (

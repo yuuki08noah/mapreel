@@ -1,5 +1,5 @@
 import type { Vehicle } from '../core/types';
-import { createContext2D, type Context2D } from './canvas';
+import { createContext2D, type Context2D, type RasterImage } from './canvas';
 
 export type DrawableVehicle = Exclude<Vehicle, 'none'>;
 
@@ -264,7 +264,7 @@ export interface VehicleSlice {
 
 export interface VehicleSprite {
   /** Square cells in a grid, each showing the whole design box. */
-  atlas: TexImageSource;
+  atlas: Context2D['canvas'];
   columns: number;
   rows: number;
   /** Part of a cell's edge that is gutter, on each side. */
@@ -276,13 +276,13 @@ export interface VehicleSprite {
   /** Width at a height relative to the drawn outline; null for straight-sided vehicles. */
   taper: ((height: number) => number) | null;
   /** Blurred ground shadow, with a margin for the blur around the design box. */
-  shadow: TexImageSource;
+  shadow: Context2D['canvas'];
   shadowCssSize: number;
   /** Map pixel ratio the images were drawn for. */
   pixelRatio: number;
 }
 
-function drawShadow(kind: DrawableVehicle, density: number): TexImageSource {
+function drawShadow(kind: DrawableVehicle, density: number): Context2D['canvas'] {
   const pixels = Math.round((ICON_CSS_SIZE[kind] + SHADOW_MARGIN_CSS * 2) * density);
   const context = createContext2D(pixels, pixels);
   const unit = (ICON_CSS_SIZE[kind] * density) / DESIGN_SIZE;
@@ -364,4 +364,51 @@ export function buildVehicleSprite(kind: DrawableVehicle, mapPixelRatio: number)
     shadowCssSize: ICON_CSS_SIZE[kind] + SHADOW_MARGIN_CSS * 2,
     pixelRatio: mapPixelRatio,
   };
+}
+
+const ICON_PREFIX = 'vehicle:';
+/** Opacity of the ground shadow under a vehicle on the ground, the same as the 3D vehicle's. */
+const ICON_SHADOW_OPACITY = 0.55;
+/** Copies of a tapering slice stacked to show its widest outline from above, as the 3D vehicle does with no tilt. */
+const ICON_TAPER_STEPS = 24;
+
+/** Map image id of the flat icon for a vehicle kind. */
+export function vehicleImageId(kind: DrawableVehicle): string {
+  return ICON_PREFIX + kind;
+}
+
+export function parseVehicleImageId(imageId: string): DrawableVehicle | null {
+  if (!imageId.startsWith(ICON_PREFIX)) return null;
+  const kind = imageId.slice(ICON_PREFIX.length);
+  return Object.hasOwn(ICON_CSS_SIZE, kind) ? (kind as DrawableVehicle) : null;
+}
+
+/** The vehicle as seen from straight above over its ground shadow, nose north, for a plain symbol layer. */
+export function renderVehicleIcon(kind: DrawableVehicle, mapPixelRatio: number): RasterImage {
+  const sprite = buildVehicleSprite(kind, mapPixelRatio);
+  const density = Math.min(4, Math.max(1, Math.ceil(mapPixelRatio)));
+  const pixels = Math.ceil(sprite.shadowCssSize * density);
+  const context = createContext2D(pixels, pixels);
+  context.globalAlpha = ICON_SHADOW_OPACITY;
+  context.drawImage(sprite.shadow, 0, 0, pixels, pixels);
+  context.globalAlpha = 1;
+
+  const { atlas, columns, gutter, taper } = sprite;
+  const cellPixels = atlas.width / columns;
+  const gutterPixels = gutter * cellPixels;
+  const inner = cellPixels - gutterPixels * 2;
+  const middle = pixels / 2;
+  const drawnSize = sprite.cssSize * density;
+  for (const slice of sprite.slices) {
+    // Sides have no height seen from above; only a tapering solid shows its widest slice through them.
+    const steps = slice.to > slice.from ? (taper ? ICON_TAPER_STEPS : -1) : 0;
+    const column = slice.cell % columns;
+    const row = (slice.cell - column) / columns;
+    for (let step = 0; step <= steps; step++) {
+      const height = steps > 0 ? slice.from + ((slice.to - slice.from) * step) / steps : slice.to;
+      const size = drawnSize * (taper ? taper(height) : 1);
+      context.drawImage(atlas, column * cellPixels + gutterPixels, row * cellPixels + gutterPixels, inner, inner, middle - size / 2, middle - size / 2, size, size);
+    }
+  }
+  return { data: context.getImageData(0, 0, pixels, pixels), pixelRatio: density };
 }

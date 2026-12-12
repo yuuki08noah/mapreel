@@ -1,4 +1,4 @@
-import type { LngLat, Viewport } from './types';
+import type { LngLat, TravelMode, Viewport } from './types';
 
 export type Bounds = readonly [readonly [number, number], readonly [number, number]];
 
@@ -43,6 +43,24 @@ export function distanceMeters(a: readonly [number, number], b: readonly [number
   const longitudeSine = Math.sin((b[0] - a[0]) * DEGREES_TO_RADIANS / 2);
   const haversine = latitudeSine * latitudeSine + Math.cos(latitudeA) * Math.cos(latitudeB) * longitudeSine * longitudeSine;
   return 2 * EARTH_RADIUS * Math.asin(Math.sqrt(clamp(haversine, 0, 1)));
+}
+
+const pathLengths = new WeakMap<readonly LngLat[], number>();
+
+/** Length along a path; cached per array because routed geometries are immutable and can hold thousands of points. */
+export function pathLengthMeters(path: readonly LngLat[]): number {
+  const cached = pathLengths.get(path);
+  if (cached !== undefined) return cached;
+  let total = 0;
+  for (let index = 1; index < path.length; index++) total += distanceMeters(path[index - 1]!, path[index]!);
+  pathLengths.set(path, total);
+  return total;
+}
+
+/** How far a leg takes the traveller. A flight counts the great-circle distance between its stops, not the arc drawn on the map;
+ *  anything else counts its path, or the distance between its stops until it has one. */
+export function travelDistanceMeters(mode: TravelMode, from: LngLat, to: LngLat, geometry: readonly LngLat[]): number {
+  return mode === 'flight' || geometry.length < 2 ? distanceMeters(from, to) : pathLengthMeters(geometry);
 }
 
 export function fitBounds(bounds: Bounds, viewport: Viewport, padding: number): { center: LngLat; zoom: number } {

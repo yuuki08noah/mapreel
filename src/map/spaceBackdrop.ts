@@ -1,4 +1,5 @@
 import type { CustomLayerInterface, CustomRenderMethodInput, MapLibreMap } from 'maplibre-gl';
+import { assertGlClean, clearGlErrors, linkProgram } from './glGuard';
 
 const VERTEX_SHADER = `#version 300 es
 out vec2 v_ndc;
@@ -58,52 +59,61 @@ export class SpaceBackdrop implements CustomLayerInterface {
   private map: MapLibreMap | null = null;
   private program: WebGLProgram | null = null;
   private uniforms: Record<'space' | 'glowColor' | 'glow' | 'center' | 'radius' | 'ray', WebGLUniformLocation | null> | null = null;
+  /** Set on the first exception or GL error; nothing is drawn after it and the scene takes the layer out. */
+  private failed = false;
+  private checked = false;
+
+  /** `onFailure` is called once, with the first error the layer meets. */
+  constructor(private readonly onFailure: (error: unknown) => void) {}
 
   setColors(colors: BackdropColors): void {
     this.colors = colors;
   }
 
   onAdd(map: MapLibreMap, gl: WebGL2RenderingContext): void {
-    this.map = map;
-    const program = gl.createProgram();
-    for (const [type, source] of [
-      [gl.VERTEX_SHADER, VERTEX_SHADER],
-      [gl.FRAGMENT_SHADER, FRAGMENT_SHADER],
-    ] as const) {
-      const shader = gl.createShader(type);
-      if (!shader) return;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      gl.attachShader(program, shader);
-      gl.deleteShader(shader);
-    }
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.warn('space backdrop shader failed to link', gl.getProgramInfoLog(program));
-      gl.deleteProgram(program);
-      return;
-    }
-    this.program = program;
-    this.uniforms = {
-      space: gl.getUniformLocation(program, 'u_space'),
-      glowColor: gl.getUniformLocation(program, 'u_glow_color'),
-      glow: gl.getUniformLocation(program, 'u_glow'),
-      center: gl.getUniformLocation(program, 'u_globe_center'),
-      radius: gl.getUniformLocation(program, 'u_globe_radius'),
-      ray: gl.getUniformLocation(program, 'u_ray'),
-    };
+    this.guard(() => {
+      this.map = map;
+      const program = linkProgram(gl, VERTEX_SHADER, FRAGMENT_SHADER, 'space backdrop');
+      this.program = program;
+      this.uniforms = {
+        space: gl.getUniformLocation(program, 'u_space'),
+        glowColor: gl.getUniformLocation(program, 'u_glow_color'),
+        glow: gl.getUniformLocation(program, 'u_glow'),
+        center: gl.getUniformLocation(program, 'u_globe_center'),
+        radius: gl.getUniformLocation(program, 'u_globe_radius'),
+        ray: gl.getUniformLocation(program, 'u_ray'),
+      };
+    });
   }
 
   onRemove(_map: MapLibreMap, gl: WebGL2RenderingContext): void {
-    if (this.program) gl.deleteProgram(this.program);
+    const program = this.program;
     this.program = null;
     this.uniforms = null;
     this.map = null;
+    if (program) this.guard(() => gl.deleteProgram(program));
   }
 
   render(gl: WebGLRenderingContext | WebGL2RenderingContext, input: CustomRenderMethodInput): void {
+    this.guard(() => this.draw(gl, input));
+  }
+
+  /** Nothing thrown here may reach MapLibre's render loop, which would stop drawing the whole map. */
+  private guard(run: () => void): void {
+    if (this.failed) return;
+    try {
+      run();
+    } catch (error) {
+      this.failed = true;
+      this.onFailure(error);
+    }
+  }
+
+  private draw(gl: WebGLRenderingContext | WebGL2RenderingContext, input: CustomRenderMethodInput): void {
     const { program, uniforms, map } = this;
     if (!program || !uniforms || !map) return;
+    const checking = !this.checked;
+    if (checking) clearGlErrors(gl);
     gl.useProgram(program);
     gl.uniform3fv(uniforms.space, this.colors.space);
 
@@ -129,5 +139,9 @@ export class SpaceBackdrop implements CustomLayerInterface {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (checking) {
+      assertGlClean(gl, 'space backdrop');
+      this.checked = true;
+    }
   }
 }

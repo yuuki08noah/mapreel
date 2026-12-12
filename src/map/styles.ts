@@ -39,6 +39,8 @@ export interface StylePalette {
   casing: { color: string | null; opacity: number; blur: number; extraWidth: number };
   /** Opacity of the visited-country fill over this basemap. */
   visitedOpacity: number;
+  /** Zoom range over which the visited-country fill fades out; null keeps it at every zoom. */
+  visitedFade: readonly [from: number, to: number] | null;
   /** How elevation is drawn when relief is on; null draws none. */
   relief: Pick<HillshadeLayerSpecification, 'type' | 'paint'> | Pick<ColorReliefLayerSpecification, 'type' | 'paint'> | null;
   sky: SkySpecification;
@@ -84,6 +86,8 @@ const NIGHT_SKY: SkySpecification = {
 
 const DARK_INK = '#141a2a';
 const SOFT_SHADOW_CASING = { color: '#0c1222', opacity: 0.22, blur: 2.5, extraWidth: 4 };
+/** The visited-country fill is drawn from a coarse world atlas: an overview cue that bows out before a close-up turns it into a blob. */
+const VISITED_FADE = [4, 5.5] as const;
 
 export const CLASSIC = {
   ocean: '#9fd0ee',
@@ -160,7 +164,9 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     glow: [0.5, 0.78, 1],
     label: { color: DARK_INK, halo: '#ffffff' },
     casing: SOFT_SHADOW_CASING,
-    visitedOpacity: 0.92,
+    // A tint, not a paint job: over the atlas's own land the fill is all there is to see.
+    visitedOpacity: 0.4,
+    visitedFade: VISITED_FADE,
     relief: HEIGHT_TINT,
     sky: DAY_SKY,
   },
@@ -170,6 +176,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     label: { color: DARK_INK, halo: '#ffffff' },
     casing: SOFT_SHADOW_CASING,
     visitedOpacity: 0.42,
+    visitedFade: VISITED_FADE,
     relief: hillshade('#6b7280', '#ffffff', '#8b93a1', 0.3),
     sky: DAY_SKY,
   },
@@ -179,6 +186,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     label: { color: '#ffffff', halo: '#0b0e14' },
     casing: { color: null, opacity: 0.3, blur: 5, extraWidth: 8 },
     visitedOpacity: 0.28,
+    visitedFade: VISITED_FADE,
     relief: hillshade('#000000', '#5a6478', '#101318', 0.4),
     sky: NIGHT_SKY,
   },
@@ -188,6 +196,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     label: { color: DARK_INK, halo: '#ffffff' },
     casing: SOFT_SHADOW_CASING,
     visitedOpacity: 0.4,
+    visitedFade: null,
     relief: hillshade('#5b5142', '#ffffff', '#7a6f5c', 0.34),
     sky: DAY_SKY,
   },
@@ -197,6 +206,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     label: { color: '#ffffff', halo: 'rgba(6, 10, 18, 0.85)' },
     casing: { color: '#05080f', opacity: 0.5, blur: 2, extraWidth: 4.5 },
     visitedOpacity: 0.3,
+    visitedFade: null,
     relief: null,
     sky: DAY_SKY,
   },
@@ -206,6 +216,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     label: { color: DARK_INK, halo: '#ffffff' },
     casing: SOFT_SHADOW_CASING,
     visitedOpacity: 0.4,
+    visitedFade: null,
     relief: hillshade('#5d5443', '#fffdf5', '#7b705b', 0.3),
     sky: DAY_SKY,
   },

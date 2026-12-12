@@ -1,6 +1,6 @@
 import type { Film, LngLat, Vehicle, Viewport } from './types';
 import { createFlight, ease, fly, interpolateView, keepVisible, mix, type FlightPath, type ProjectedView } from './camera';
-import { clamp, distanceMeters, EARTH_CIRCUMFERENCE, fitBounds, latitudeFromMercator, longitudeFromMercator, mercatorX, mercatorY, normalizeLongitude, unwrapLongitude, type Bounds } from './geo';
+import { clamp, distanceMeters, EARTH_CIRCUMFERENCE, fitBounds, latitudeFromMercator, longitudeFromMercator, mercatorX, mercatorY, normalizeLongitude, travelDistanceMeters, unwrapLongitude, type Bounds } from './geo';
 
 export { distanceMeters, fitBounds } from './geo';
 
@@ -30,6 +30,7 @@ export interface Timeline {
   segments: Segment[];
   /** Meters per leg along its geometry. */
   legLengths: number[];
+  /** Meters travelled over the whole route as reported to the viewer: flights count the great-circle distance, not their arc. */
   totalDistance: number;
 }
 
@@ -43,7 +44,7 @@ export interface FrameState {
   reachedStops: number;
   /** Stop currently held at, if any. */
   activeStop: number | null;
-  /** Meters travelled so far. */
+  /** Meters travelled so far, as reported to the viewer (see `Timeline.totalDistance`). */
   distanceSoFar: number;
   /** 0..1 opacity of the intro title card. */
   intro: number;
@@ -73,6 +74,8 @@ interface CameraPlan {
 interface TimelineData {
   paths: PreparedPath[];
   stops: LngLat[];
+  /** Reported distance per leg (`travelDistanceMeters`) and its running total; movement still follows each path's own length. */
+  travelled: Float64Array;
   prefixDistances: Float64Array;
   bounds: Bounds;
   camera: CameraPlan;
@@ -167,6 +170,7 @@ function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
     stops[index + 1] = [path.longitudes[endpoint]!, path.latitudes[endpoint]!];
     return path;
   });
+  const travelled = new Float64Array(paths.length);
   const prefixDistances = new Float64Array(paths.length + 1);
   let west = Infinity;
   let east = -Infinity;
@@ -179,7 +183,9 @@ function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
     north = Math.max(north, stop[1]);
   }
   paths.forEach((path, index) => {
-    prefixDistances[index + 1] = prefixDistances[index]! + path.length;
+    const leg = film.legs[index]!;
+    travelled[index] = travelDistanceMeters(leg.mode, film.stops[index]!.lngLat, film.stops[index + 1]!.lngLat, leg.geometry);
+    prefixDistances[index + 1] = prefixDistances[index]! + travelled[index]!;
     west = Math.min(west, path.bounds[0][0]);
     east = Math.max(east, path.bounds[1][0]);
     south = Math.min(south, path.bounds[0][1]);
@@ -187,7 +193,7 @@ function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
   });
   const bounds: Bounds = [[west, south], [east, north]];
   return {
-    paths, stops, prefixDistances, bounds, camera: createCameraPlan(film, stops, paths, bounds, viewport),
+    paths, stops, travelled, prefixDistances, bounds, camera: createCameraPlan(film, stops, paths, bounds, viewport),
     view: { x: 0, y: 0, zoom: 0 },
     position: { longitude: 0, latitude: 0 },
     before: { longitude: 0, latitude: 0 },
@@ -250,9 +256,12 @@ export function buildTimeline(film: Film, viewport: Viewport): Timeline {
   film.stops.forEach((stop, index) => {
     append('hold', stop.pause ?? Math.min(4, 1.4 + stop.photoIds.length * 0.8), index);
     if (index < film.legs.length) {
-      const kilometres = data.paths[index]!.length / 1000;
+      const leg = film.legs[index]!;
+      // Timed by the distance between its stops, so a route arriving mid-playback leaves every segment where it was. A drawn path is its own choice.
+      const meters = leg.drawn ? data.paths[index]!.length : distanceMeters(stop.lngLat, film.stops[index + 1]!.lngLat);
+      const kilometres = meters / 1000;
       const automaticDuration = 2 + 1.1 * Math.log10(1 + kilometres) + 0.016 * Math.sqrt(kilometres);
-      append('move', film.legs[index]!.duration ?? automaticDuration, index);
+      append('move', leg.duration ?? automaticDuration, index);
     }
   });
   if (film.stops.length > 0) append('outro', film.settings.outro ? 4.5 : 0.6);
@@ -303,7 +312,7 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     reachedStops = legIndex + 1;
     finishedLegs = legIndex;
     legProgress[legIndex] = progress;
-    distanceSoFar = path.length * progress;
+    distanceSoFar = data.travelled[legIndex]! * progress;
     const start = cameraPlan.holds[legIndex]!;
     const end = cameraPlan.holds[legIndex + 1]!;
     const envelope = Math.sin(Math.PI * progress) ** 2;

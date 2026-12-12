@@ -4,9 +4,9 @@ import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, normalizeFilm, u
 import type { Film, FilmSettings, Leg, LegStatus, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
 import type { Place } from '../services/geocode';
 import type { ImportedStop } from '../services/importers';
-import { routeLeg } from '../services/routing';
+import { directPath, routeLeg } from '../services/routing';
 import { deletePhotos, getFilm, getPhoto, saveFilm, savePhotos } from '../storage/db';
-import { distanceKm } from './geo';
+import { distanceKm, followsGreatCircle, samePath } from './geo';
 import { forgetLastFilm, rememberLastFilm } from './safety/lastFilm';
 
 export type Tab = 'route' | 'style' | 'timing' | 'titles' | 'export';
@@ -23,6 +23,8 @@ export interface EditorState {
   tab: Tab;
   /** Preview playback. `time` is the playhead in seconds. */
   playing: boolean;
+  /** Play was asked for while routes were still loading: playback starts by itself once every leg is routed. */
+  waitingToPlay: boolean;
   time: number;
   /** True while the stage shows a timeline frame (playing or paused on a seek) instead of the editable overview. */
   previewing: boolean;
@@ -60,6 +62,8 @@ export interface EditorState {
   updateLeg(index: number, patch: LegPatch): void;
   /** Requests the route again after a fallback or failure. Not an undo step. Hand-drawn legs are left alone. */
   rerouteLeg(index: number): void;
+  /** `rerouteLeg` for every leg drawn as a straight line because no route was found. */
+  rerouteStraightLegs(): void;
   /** Enters drawing mode for a leg and leaves preview. */
   startDrawing(index: number): void;
   cancelDrawing(): void;
@@ -75,7 +79,8 @@ export interface EditorState {
 
   select(sel: Selection): void;
   setTab(tab: Tab): void;
-  /** Starting playback enters preview. */
+  /** Starting playback enters preview. While routes are still loading it waits for them instead (`waitingToPlay`);
+   *  asking again while waiting cancels, so the play button and Space keep toggling. Stopping cancels a wait too. */
   setPlaying(playing: boolean): void;
   /** Moves the playhead and enters preview (paused unless already playing). */
   seek(time: number): void;
@@ -93,6 +98,8 @@ const SAVE_RETRY_DELAY_MS = 5000;
 const DRAFT_KEY_PREFIX = 'mapreel:draft:';
 const MAX_CONCURRENT_ROUTES = 3;
 const ROUTE_CACHE_LIMIT = 256;
+// Past the 60 s a routing provider rests after a timeout or refusal; any sooner and the retry falls back without asking.
+const STRAIGHT_LEG_RETRY_DELAY_MS = 65_000;
 
 const FALLBACK_NOTICE = '길을 찾지 못해 직선으로 이었어요';
 const ROUTE_FAILED_NOTICE = '경로를 불러오지 못했어요';
@@ -107,6 +114,7 @@ const CLOSED_SESSION = {
   selection: null,
   tab: 'route',
   playing: false,
+  waitingToPlay: false,
   time: 0,
   previewing: false,
   canUndo: false,
@@ -152,7 +160,10 @@ function commit(patch: Partial<Film>, kind: string | null, extra?: Partial<Edito
     if (state.drawingLegId && next.drawingLegId === undefined && !film.legs.some((leg) => leg.id === state.drawingLegId)) next.drawingLegId = null;
   }
   useEditor.setState(next);
-  if (patch.legs) syncRouting();
+  if (patch.legs) {
+    syncRouting();
+    syncPlayback();
+  }
   scheduleSave();
 }
 
@@ -168,6 +179,7 @@ function restore(film: Film): void {
     drawingLegId: film.legs.some((leg) => leg.id === state.drawingLegId) ? state.drawingLegId : null,
   });
   syncRouting();
+  syncPlayback();
   scheduleSave();
 }
 
@@ -202,13 +214,7 @@ function draftStorage(): Storage | null {
 
 /** The film with its routed paths left out, to be requested again on open. Stops, settings and hand drawings stay. */
 function withoutRoutes(film: Film): Film {
-  const legs = film.legs.map((leg) => {
-    if (leg.drawn || leg.geometry.length === 0) return leg;
-    const pending: Leg = { ...leg, geometry: [], status: 'pending' };
-    delete pending.fallback;
-    return pending;
-  });
-  return { ...film, legs };
+  return { ...film, legs: film.legs.map((leg) => (leg.drawn || leg.geometry.length === 0 ? leg : awaitingRoute(leg))) };
 }
 
 /** Synchronous copy for the moments IndexedDB cannot be trusted to finish: page unload and a failed write. */
@@ -395,6 +401,12 @@ function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
   };
 }
 
+function awaitingRoute(leg: Leg): Leg {
+  const pending: Leg = { ...leg, geometry: [], status: 'pending' };
+  delete pending.fallback;
+  return pending;
+}
+
 /** Drops a leg's route (and a hand drawing) so it is requested again, or served from the session cache. */
 function unrouted(leg: Leg, from: Stop, to: Stop): Leg {
   const cached = routeCache.get(routeKey(leg.mode, from.lngLat, to.lngLat));
@@ -402,6 +414,26 @@ function unrouted(leg: Leg, from: Stop, to: Stop): Leg {
   delete next.drawn;
   delete next.fallback;
   return next;
+}
+
+/** A leg shown as a straight line because routing found no path for it, or failed. */
+function isStraightStandIn(leg: Leg): boolean {
+  return !leg.drawn && (leg.fallback === true || leg.status === 'error');
+}
+
+/** "길 찾는 중 2/4" while any leg still waits for its route, otherwise null. Playback and export wait until then. */
+export function routeSearchLabel(film: Film | null): string | null {
+  if (!film) return null;
+  let pending = 0;
+  for (const leg of film.legs) if (leg.status === 'pending') pending++;
+  return pending === 0 ? null : `길 찾는 중 ${film.legs.length - pending}/${film.legs.length}`;
+}
+
+/** How many legs are drawn as a straight line because no route was found for them. */
+export function straightLegCount(film: Film | null): number {
+  let count = 0;
+  for (const leg of film?.legs ?? []) if (isStraightStandIn(leg)) count++;
+  return count;
 }
 
 /** A hand-drawn leg keeps its path when one of its stops moves; only the ends follow the stops. */
@@ -474,6 +506,33 @@ function syncRouting(): void {
   pumpRouting();
 }
 
+/** Playback never runs over a leg whose route is still loading: it waits instead, and goes on by itself once every leg is routed. */
+function syncPlayback(): void {
+  const state = useEditor.getState();
+  if (!state.film) return;
+  const pending = state.film.legs.some((leg) => leg.status === 'pending');
+  if (pending && state.playing) useEditor.setState({ playing: false, waitingToPlay: true });
+  else if (!pending && state.waitingToPlay) useEditor.setState({ waitingToPlay: false, playing: true, previewing: true, drawingLegId: null });
+}
+
+/** Sends the legs `retry` picks back to routing. Not an undo step; hand-drawn legs are never routed. */
+function routeAgain(retry: (leg: Leg, index: number) => boolean): void {
+  const state = useEditor.getState();
+  const current = state.film;
+  if (!current) return;
+  let legs: Leg[] | null = null;
+  for (let index = 0; index < current.legs.length; index++) {
+    const leg = current.legs[index];
+    if (!leg.drawn && retry(leg, index)) (legs ??= current.legs.slice())[index] = awaitingRoute(leg);
+  }
+  if (!legs) return;
+  const film: Film = { ...current, legs };
+  useEditor.setState({ film, legNotices: noticesFor(film, state.legNotices) });
+  syncRouting();
+  syncPlayback();
+  scheduleSave();
+}
+
 function pumpRouting(): void {
   while (inflightRoutes.size < MAX_CONCURRENT_ROUTES && routeQueue.length > 0) {
     const legId = routeQueue.shift() as string;
@@ -531,6 +590,7 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
       const next: Partial<EditorState> = { film, legNotices: noticesFor(film, state.legNotices) };
       if (outcome === 'error') next.error = ROUTE_FAILED_NOTICE;
       useEditor.setState(next);
+      syncPlayback();
       scheduleSave();
     }
   }
@@ -540,14 +600,24 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
 let sessionToken = 0;
 /** The film the landing page and the library offer to resume; its stored name follows later saves even after it is closed. */
 let lastOpenedFilmId: string | null = null;
+let straightLegRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
 function endSession(): void {
   sessionToken++;
+  clearTimeout(straightLegRetryTimer);
   flushSave();
   for (const job of inflightRoutes.values()) job.controller.abort();
   inflightRoutes.clear();
   routeQueue = [];
   resetHistory();
+}
+
+/** A second try for straight legs while the film stays open; put off while it plays, so the film does not stop to wait for it. */
+function retryStraightLegsLater(): void {
+  straightLegRetryTimer = setTimeout(() => {
+    if (useEditor.getState().playing) retryStraightLegsLater();
+    else routeAgain(isStraightStandIn);
+  }, STRAIGHT_LEG_RETRY_DELAY_MS);
 }
 
 /** Films made before automatic naming kept this name unless the user renamed them. */
@@ -572,7 +642,16 @@ export function withAutoName(film: Film): Film {
   return film.autoName && film.name === name ? film : { ...film, name, autoName: true };
 }
 
-/** Brings a stored film up to the current model: missing settings, leg/stop consistency, failed routes retried, automatic name. */
+/** A leg as the current build makes it: straight stand-ins are routed again, and a flight still on the great circle older builds drew
+ *  gets the current arc. A flight path that leaves the great circle is a track imported from a file and stays. */
+function repairedLeg(leg: Leg, from: Stop, to: Stop): Leg {
+  if (isStraightStandIn(leg)) return unrouted(leg, from, to);
+  if (leg.mode !== 'flight' || leg.drawn || leg.status !== 'ok') return leg;
+  const arc = directPath(from.lngLat, to.lngLat, 'flight');
+  return samePath(leg.geometry, arc) || !followsGreatCircle(leg.geometry, from.lngLat, to.lngLat) ? leg : { ...leg, geometry: arc };
+}
+
+/** Brings a stored film up to the current model: missing settings, leg/stop consistency, straight legs retried, flight arcs, automatic name. */
 function repairFilm(stored: Film): Film {
   let settings = stored.settings;
   for (const key in DEFAULT_SETTINGS) {
@@ -581,9 +660,8 @@ function repairFilm(stored: Film): Film {
     break;
   }
   let legs = rebuildLegs(stored.stops, stored.legs);
-  if (legs.some((leg) => leg.status === 'error')) {
-    legs = legs.map((leg, index) => (leg.status === 'error' ? unrouted(leg, stored.stops[index], stored.stops[index + 1]) : leg));
-  }
+  const repaired = legs.map((leg, index) => repairedLeg(leg, stored.stops[index], stored.stops[index + 1]));
+  if (repaired.some((leg, index) => leg !== legs[index])) legs = repaired;
   return withAutoName(settings === stored.settings && legs === stored.legs ? stored : { ...stored, settings, legs });
 }
 
@@ -614,6 +692,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     rememberLastFilm(film);
     set({ film, legNotices: noticesFor(film, NO_NOTICES) });
     syncRouting();
+    retryStraightLegsLater();
     if (film !== stored) scheduleSave();
 
     const photoIds = new Set<string>();
@@ -741,23 +820,17 @@ export const useEditor = create<EditorState>()((set, get) => ({
   },
 
   rerouteLeg(index) {
-    const state = get();
-    const leg = state.film?.legs[index];
-    if (!state.film || !leg || leg.drawn) return;
-    const legs = state.film.legs.slice();
-    const pending: Leg = { ...leg, geometry: [], status: 'pending' };
-    delete pending.fallback;
-    legs[index] = pending;
-    const film: Film = { ...state.film, legs };
-    set({ film, legNotices: noticesFor(film, state.legNotices) });
-    syncRouting();
-    scheduleSave();
+    routeAgain((_, legIndex) => legIndex === index);
+  },
+
+  rerouteStraightLegs() {
+    routeAgain(isStraightStandIn);
   },
 
   startDrawing(index) {
     const leg = get().film?.legs[index];
     if (!leg) return;
-    set({ drawingLegId: leg.id, selection: { kind: 'leg', index }, playing: false, previewing: false, time: 0 });
+    set({ drawingLegId: leg.id, selection: { kind: 'leg', index }, playing: false, waitingToPlay: false, previewing: false, time: 0 });
   },
 
   cancelDrawing() {
@@ -830,15 +903,18 @@ export const useEditor = create<EditorState>()((set, get) => ({
   },
 
   setPlaying(playing) {
-    set(playing ? { playing, previewing: true, drawingLegId: null } : { playing });
+    const { film, waitingToPlay } = get();
+    if (!playing) set({ playing: false, waitingToPlay: false });
+    else if (film?.legs.some((leg) => leg.status === 'pending')) set({ waitingToPlay: !waitingToPlay });
+    else set({ playing: true, waitingToPlay: false, previewing: true, drawingLegId: null });
   },
 
   seek(time) {
-    set({ time: Math.max(0, time), previewing: true, drawingLegId: null });
+    set({ time: Math.max(0, time), waitingToPlay: false, previewing: true, drawingLegId: null });
   },
 
   stopPreview() {
-    set({ playing: false, previewing: false, time: 0 });
+    set({ playing: false, waitingToPlay: false, previewing: false, time: 0 });
   },
 
   undo() {

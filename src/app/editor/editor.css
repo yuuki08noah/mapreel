@@ -1259,3 +1259,73 @@
     transition: visibility 0s var(--dur-med);
   }
 }
+
+/* ---- waiting for routes: the play button and the straight-line banner ------------------------------------------ */
+
+.transport__wait {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  height: 32px;
+  padding: 0 var(--space-md);
+  border: var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-3);
+  color: var(--color-fg);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.transport__wait[aria-pressed='true'] {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
+}
+
+.transport__wait:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.route-straight {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: var(--space-md) var(--space-lg) 0;
+  padding: var(--space-sm) var(--space-sm) var(--space-sm) var(--space-md);
+  border: 1px solid color-mix(in oklch, var(--color-warning) 40%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--color-warning) 12%, transparent);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.route-straight > .ui-icon {
+  color: var(--color-warning);
+}
+
+.route-straight__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.route-straight__retry {
+  flex: none;
+  padding: var(--space-xs) var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-fg);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.route-straight__retry:hover {
+  background: color-mix(in oklch, var(--color-warning) 20%, transparent);
+}

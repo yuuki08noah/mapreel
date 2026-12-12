@@ -1,12 +1,23 @@
-import { useEditor } from '../store';
+import { straightLegCount, useEditor } from '../store';
+import { Icon } from '../ui';
 import { ImportActions } from './ImportActions';
 import { PlaceSearch } from './PlaceSearch';
 import { StopList } from './StopList';
 
 export function RoutePanel() {
   const hasStops = useEditor((state) => (state.film?.stops.length ?? 0) > 0);
+  const straightLegs = useEditor((state) => straightLegCount(state.film));
   return (
     <div className="route-panel">
+      {straightLegs > 0 ? (
+        <div className="route-straight" role="status">
+          <Icon name="warning" size={16} />
+          <span className="route-straight__text">길을 못 찾은 구간 {straightLegs}개는 직선으로 그려져요</span>
+          <button type="button" className="route-straight__retry" onClick={() => useEditor.getState().rerouteStraightLegs()}>
+            다시 찾기
+          </button>
+        </div>
+      ) : null}
       <PlaceSearch />
       {hasStops ? (
         <StopList />

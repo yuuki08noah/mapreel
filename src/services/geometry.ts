@@ -77,6 +77,25 @@ export function greatCirclePath(from: LngLat, to: LngLat, stepMeters = DENSIFY_S
   return path;
 }
 
+export function flightArcPath(from: LngLat, to: LngLat): LngLat[] {
+  const distance = distanceMeters(from, to);
+  if (distance === 0) return [[from[0], from[1]], [continuousLongitude(to[0], from[0]), to[1]]];
+  const path = greatCirclePath(from, to, distance / 96);
+  const last = path[path.length - 1];
+  const horizontalSpan = (last[0] - from[0]) / 360;
+  const verticalSpan = mercatorY(to[1]) - mercatorY(from[1]);
+  for (let index = 1; index < path.length - 1; index++) {
+    const fraction = index / (path.length - 1);
+    const bow = 0.15 * Math.sin(Math.PI * fraction) ** 2;
+    const point = path[index];
+    path[index] = [
+      point[0] + verticalSpan * bow * 360,
+      latitudeFromMercator(mercatorY(point[1]) - horizontalSpan * bow),
+    ];
+  }
+  return makeLongitudesContinuous(path, from[0]);
+}
+
 /** Rewrites longitudes so consecutive points never jump across ±180; the first point lands next to `referenceLongitude`.
  *  Replaces array entries, never mutates a point tuple (tuples may be shared with other paths). */
 export function makeLongitudesContinuous(path: LngLat[], referenceLongitude: number): LngLat[] {

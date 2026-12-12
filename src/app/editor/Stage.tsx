@@ -21,6 +21,8 @@ const STORE_TIME_INTERVAL_MS = 100;
 const MAX_FRAME_STEP_SECONDS = 0.25;
 const MIN_PIXEL_RATIO = 0.5;
 const MAX_PIXEL_RATIO = 3;
+/** Caps the map's backing store on a huge stage: the most it had while laid out at 960 × 540 and drawn at up to 3×. */
+const MAX_MAP_PIXELS = 2880 * 1620;
 const PIXEL_RATIO_SETTLE_MS = 250;
 /** Margin around a leg's two stops while it is drawn, as a share of the frame's short side. */
 const DRAWING_MARGIN_SHARE = 0.2;
@@ -57,7 +59,7 @@ interface LiveState {
   timeline: Timeline | null;
   viewport: Viewport;
   scene: MapScene | null;
-  scale: number;
+  fit: Fit;
   drawingIndex: number;
   dateRange: DateRange | null;
 }
@@ -76,15 +78,16 @@ interface OverlaySurface {
   failed: boolean;
 }
 
+/** The film frame shown as large as the area allows, in whole CSS pixels so the map and its container agree exactly. */
 function fitViewport(area: Size | null, viewport: Viewport): Fit {
   if (!area || area.width <= 0 || area.height <= 0) return { scale: 1, width: viewport.width, height: viewport.height };
   const scale = Math.min(area.width / viewport.width, area.height / viewport.height);
-  return { scale, width: viewport.width * scale, height: viewport.height * scale };
+  return { scale, width: Math.max(1, Math.floor(viewport.width * scale)), height: Math.max(1, Math.floor(viewport.height * scale)) };
 }
 
-/** The map is laid out at the canonical viewport and CSS-scaled, so its backing store follows the on-screen size, not the layout size. */
-function pixelRatioFor(scale: number): number {
-  return Math.min(MAX_PIXEL_RATIO, Math.max(MIN_PIXEL_RATIO, window.devicePixelRatio * scale));
+function pixelRatioFor(size: Size): number {
+  const budget = Math.sqrt(MAX_MAP_PIXELS / (size.width * size.height));
+  return Math.min(MAX_PIXEL_RATIO, Math.max(MIN_PIXEL_RATIO, Math.min(window.devicePixelRatio, budget)));
 }
 
 /** True when nothing that moves the overview camera changed (stop positions, routed geometries). */
@@ -134,7 +137,9 @@ export function Stage() {
   const [locating, setLocating] = useState(0);
   const fit = useMemo(() => fitViewport(area, viewport), [area, viewport]);
   const measured = area !== null;
-  const drawing = useLegDrawing(scene, film, drawingIndex, viewport);
+  /** The map is laid out at the frame's real size, so the stage tools measure positions in frame pixels. */
+  const mapSize = useMemo(() => ({ width: fit.width, height: fit.height }), [fit.width, fit.height]);
+  const drawing = useLegDrawing(scene, film, drawingIndex, mapSize);
 
   /** While a leg is drawn, its old route would lie under the new line: the map gets it folded onto its first stop. */
   const sceneLegs = useMemo(() => {
@@ -181,12 +186,12 @@ export function Stage() {
   const holdCamera = useRef(false);
 
   // Latest render's values for the animation loop and subscriptions, which must not re-subscribe per edit.
-  const live = useRef<LiveState>({ film, timeline, viewport, scene, scale: fit.scale, drawingIndex, dateRange }).current;
+  const live = useRef<LiveState>({ film, timeline, viewport, scene, fit, drawingIndex, dateRange }).current;
   live.film = film;
   live.timeline = timeline;
   live.viewport = viewport;
   live.scene = scene;
-  live.scale = fit.scale;
+  live.fit = fit;
   live.drawingIndex = drawingIndex;
   live.dateRange = dateRange;
 
@@ -243,7 +248,7 @@ export function Stage() {
             overview.current = cached;
           }
           frame = cached.frame;
-          if (moveCamera) currentScene?.applyFrame(live.drawingIndex >= 0 ? legFrame(frame, currentFilm, live.drawingIndex, live.viewport, live.scale) : frame);
+          if (moveCamera) currentScene?.applyFrame(live.drawingIndex >= 0 ? legFrame(frame, currentFilm, live.drawingIndex, live.viewport, live.fit.scale) : frame);
         }
         paintOverlay(frame);
       } catch (error) {
@@ -313,8 +318,10 @@ export function Stage() {
     if (!canvas) return;
     canvas.width = Math.max(1, Math.round(fit.width * window.devicePixelRatio));
     canvas.height = Math.max(1, Math.round(fit.height * window.devicePixelRatio));
+    // Resized in place: rotating a phone or dragging the sheet must not rebuild the map.
+    live.scene?.fitContainer(fit.scale);
     renderFrame(false);
-  }, [fit.width, fit.height, renderFrame]);
+  }, [fit.width, fit.height, fit.scale, live, renderFrame]);
 
   // One scene per editor session; only an aspect change (a different canonical viewport) rebuilds it.
   useEffect(() => {
@@ -328,7 +335,7 @@ export function Stage() {
     let disposed = false;
     let teardown = () => host.remove();
     const settings = initial.film.settings;
-    const pixelRatio = pixelRatioFor(live.scale);
+    const pixelRatio = pixelRatioFor(live.fit);
 
     MapScene.create({ container: host, settings, interactive: !initial.previewing, pixelRatio, photos: photoBitmap })
       .then((created) => {
@@ -344,6 +351,7 @@ export function Stage() {
           teardown();
           return;
         }
+        created.fitContainer(live.fit.scale);
         const stopListening = [created.onMapClick(addPlaceAt), created.onStopClick(selectStop)];
         const destroy = teardown;
         teardown = () => {
@@ -437,7 +445,7 @@ export function Stage() {
   useEffect(() => {
     if (!scene) return;
     const timer = window.setTimeout(() => {
-      const pixelRatio = pixelRatioFor(fit.scale);
+      const pixelRatio = pixelRatioFor(mapSize);
       if (Math.abs(pixelRatio - appliedRatio.current) < 0.05) return;
       appliedRatio.current = pixelRatio;
       try {
@@ -449,7 +457,7 @@ export function Stage() {
       }
     }, PIXEL_RATIO_SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [scene, fit.scale]);
+  }, [scene, mapSize]);
 
   // Photo thumbnails and the logo are decoded ahead of drawing because the overlay must never await.
   const logoId = film?.settings.logoId ?? null;
@@ -555,7 +563,7 @@ export function Stage() {
     <section className="stage" aria-label="미리보기" style={{ '--film-aspect': `${viewport.width} / ${viewport.height}` } as CSSProperties}>
       <div className="stage__area" ref={areaRef}>
         <div className="stage__frame" style={frameStyle} data-mode={previewing ? 'preview' : drawing ? 'draw' : 'edit'} data-tilt-shift={film.settings.tiltShift || undefined}>
-          <div className="stage__map" ref={mapRef} style={{ width: viewport.width, height: viewport.height, transform: `scale(${fit.scale})` }} />
+          <div className="stage__map" ref={mapRef} style={{ width: fit.width, height: fit.height }} />
           {film.settings.tiltShift ? (
             <>
               <div className="stage__tilt stage__tilt--top" />
@@ -564,9 +572,9 @@ export function Stage() {
           ) : null}
           <canvas className="stage__overlay" ref={canvasRef} />
           {!scene || previewing ? null : drawing && drawnFrom && drawnTo ? (
-            <DrawingLayer scene={scene} viewport={viewport} scale={fit.scale} from={drawnFrom.lngLat} to={drawnTo.lngLat} color={film.settings.lineColor} drawing={drawing} />
+            <DrawingLayer scene={scene} viewport={mapSize} scale={1} from={drawnFrom.lngLat} to={drawnTo.lngLat} color={film.settings.lineColor} drawing={drawing} />
           ) : (
-            <StopHandles scene={scene} viewport={viewport} scale={fit.scale} stops={film.stops} onSelect={selectStop} onMove={moveStop} />
+            <StopHandles scene={scene} viewport={mapSize} scale={1} stops={film.stops} onSelect={selectStop} onMove={moveStop} />
           )}
           {failure ? (
             <div className="stage__error" role="alert">

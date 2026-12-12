@@ -1,6 +1,7 @@
 import type { CustomLayerInterface, MapLibreMap } from 'maplibre-gl';
 import type { LngLat } from '../core/types';
 import { createContext2D } from './canvas';
+import { assertGlClean, clearGlErrors, linkProgram } from './glGuard';
 import type { TipPatch } from './liveTip';
 import { DESIGN_SIZE, MAX_ALTITUDE_SCALE, MAX_TILT_SCALE, buildVehicleSprite, type DrawableVehicle, type VehicleSprite } from './vehicleIcons';
 
@@ -132,26 +133,6 @@ interface GraphicsState {
   sprites: Partial<Record<DrawableVehicle, LoadedSprite>>;
 }
 
-function compileProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): WebGLProgram | null {
-  const program = gl.createProgram();
-  for (const [type, source] of [
-    [gl.VERTEX_SHADER, vertexSource],
-    [gl.FRAGMENT_SHADER, fragmentSource],
-  ] as const) {
-    const shader = gl.createShader(type);
-    if (!shader) return null;
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    gl.attachShader(program, shader);
-    gl.deleteShader(shader);
-  }
-  gl.linkProgram(program);
-  if (gl.getProgramParameter(program, gl.LINK_STATUS)) return program;
-  console.warn('live layer shader failed to link', gl.getProgramInfoLog(program));
-  gl.deleteProgram(program);
-  return null;
-}
-
 /** One vertex array whose attributes all advance per instance, read from a single interleaved buffer. */
 function instancedArray(gl: WebGL2RenderingContext, program: WebGLProgram, floatsPerInstance: number, capacity: number, attributes: readonly [name: string, size: number][]) {
   const array = gl.createVertexArray();
@@ -207,7 +188,10 @@ export class LiveOverlay {
 
   private map: MapLibreMap | null = null;
   private graphics: GraphicsState | null = null;
-  private unavailable = false;
+  /** Set on the first exception or GL error; nothing is drawn after it and the scene takes both layers out. */
+  private failed = false;
+  private tipChecked = false;
+  private vehicleChecked = false;
   private anisotropy = 1;
   private viewportWidth = 1;
   private viewportHeight = 1;
@@ -219,15 +203,31 @@ export class LiveOverlay {
   private readonly segmentData = new Float32Array(SEGMENT_FLOATS * MAX_SEGMENTS);
   private readonly probe: LngLat = [0, 0];
 
-  constructor(tipLayerId: string, vehicleLayerId: string) {
+  /** `onFailure` is called once, with the first error either layer meets. */
+  constructor(
+    tipLayerId: string,
+    vehicleLayerId: string,
+    private readonly onFailure: (error: unknown) => void,
+  ) {
     const lifecycle = {
       type: 'custom' as const,
       renderingMode: '2d' as const,
-      onAdd: (map: MapLibreMap) => this.attach(map),
-      onRemove: (_map: MapLibreMap, gl: WebGL2RenderingContext) => this.release(gl),
+      onAdd: (map: MapLibreMap) => this.guard(() => this.attach(map)),
+      onRemove: (_map: MapLibreMap, gl: WebGL2RenderingContext) => this.guard(() => this.release(gl)),
     };
-    this.tipLayer = { ...lifecycle, id: tipLayerId, render: (gl) => this.renderTip(gl as WebGL2RenderingContext) };
-    this.vehicleLayer = { ...lifecycle, id: vehicleLayerId, render: (gl) => this.renderVehicle(gl as WebGL2RenderingContext) };
+    this.tipLayer = { ...lifecycle, id: tipLayerId, render: (gl) => this.guard(() => this.renderTip(gl as WebGL2RenderingContext)) };
+    this.vehicleLayer = { ...lifecycle, id: vehicleLayerId, render: (gl) => this.guard(() => this.renderVehicle(gl as WebGL2RenderingContext)) };
+  }
+
+  /** Nothing thrown here may reach MapLibre's render loop, which would stop drawing the whole map. */
+  private guard(run: () => void): void {
+    if (this.failed) return;
+    try {
+      run();
+    } catch (error) {
+      this.failed = true;
+      this.onFailure(error);
+    }
   }
 
   /** Colour as any CSS colour string, width in CSS pixels; the same values the map's line layers use. */
@@ -252,7 +252,6 @@ export class LiveOverlay {
     if (this.map === map) return;
     this.map = map;
     map.on('resize', this.measure);
-    map.on('webglcontextlost', this.forget);
     this.measure();
   }
 
@@ -261,11 +260,6 @@ export class LiveOverlay {
     if (!container) return;
     this.viewportWidth = Math.max(1, container.clientWidth);
     this.viewportHeight = Math.max(1, container.clientHeight);
-  };
-
-  /** A lost context takes its objects with it; they are built again on the next frame. */
-  private readonly forget = (): void => {
-    this.graphics = null;
   };
 
   private release(gl: WebGL2RenderingContext): void {
@@ -284,15 +278,10 @@ export class LiveOverlay {
     }
   }
 
-  private prepare(gl: WebGL2RenderingContext): GraphicsState | null {
+  private prepare(gl: WebGL2RenderingContext): GraphicsState {
     if (this.graphics?.gl === gl) return this.graphics;
-    if (this.unavailable) return null;
-    const spriteProgram = compileProgram(gl, SPRITE_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER);
-    const lineProgram = compileProgram(gl, LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER);
-    if (!spriteProgram || !lineProgram) {
-      this.unavailable = true;
-      return null;
-    }
+    const spriteProgram = linkProgram(gl, SPRITE_VERTEX_SHADER, SPRITE_FRAGMENT_SHADER, 'vehicle layer');
+    const lineProgram = linkProgram(gl, LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER, 'route tip layer');
     const sprites = instancedArray(gl, spriteProgram, SPRITE_FLOATS, MAX_SPRITES, [
       ['a_center', 2],
       ['a_right', 2],
@@ -347,8 +336,9 @@ export class LiveOverlay {
     const { patch, map } = this;
     const path = patch.path;
     if (!path || !map || this.lineHalfWidth <= 0) return;
+    const checking = !this.tipChecked;
+    if (checking) clearGlErrors(gl);
     const graphics = this.prepare(gl);
-    if (!graphics) return;
 
     const segments = this.segmentData;
     const coordinates = path.coordinates;
@@ -389,6 +379,10 @@ export class LiveOverlay {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, segments, 0, count * SEGMENT_FLOATS);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     gl.bindVertexArray(null);
+    if (checking) {
+      assertGlClean(gl, 'route tip layer');
+      this.tipChecked = true;
+    }
   }
 
   // ---- vehicle --------------------------------------------------------------------------------
@@ -409,8 +403,9 @@ export class LiveOverlay {
         Math.cos(centerLatitude) * Math.cos(vehicleLatitude) * Math.cos((longitude - center.lng) * DEGREES_TO_RADIANS);
       if (facing < GLOBE_HORIZON_COSINE) return;
     }
+    const checking = !this.vehicleChecked;
+    if (checking) clearGlErrors(gl);
     const graphics = this.prepare(gl);
-    if (!graphics) return;
     const pixelRatio = map.getPixelRatio();
     const { sprite, atlas, shadow } = this.spriteFor(graphics, kind, pixelRatio);
 
@@ -528,5 +523,9 @@ export class LiveOverlay {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, data, 0, count * SPRITE_FLOATS);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     gl.bindVertexArray(null);
+    if (checking) {
+      assertGlClean(gl, 'vehicle layer');
+      this.vehicleChecked = true;
+    }
   }
 }

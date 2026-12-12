@@ -162,6 +162,36 @@ describe('timeline choreography', () => {
     expect(second.reachedStops).toBe(2);
   });
 
+  it('reports a flight as the great-circle distance between its stops, however far its drawn arc runs', () => {
+    const film = makeFilm([[126.98, 37.57], [139.76, 35.68], [140, 36]]);
+    film.legs[0]!.geometry = [[126.98, 37.57], [130, 42], [135, 43], [139.76, 35.68]];
+    film.legs[1]!.mode = 'drive';
+    film.legs[1]!.geometry = [[139.76, 35.68], [139.9, 35.9], [140, 36]];
+    const timeline = buildTimeline(film, viewport);
+    const flight = distanceMeters([126.98, 37.57], [139.76, 35.68]);
+    const road = distanceMeters([139.76, 35.68], [139.9, 35.9]) + distanceMeters([139.9, 35.9], [140, 36]);
+    expect(timeline.legLengths[0]).toBeGreaterThan(flight * 1.1);
+    expect(timeline.totalDistance).toBeCloseTo(flight + road, 3);
+
+    const move = moveSegment(timeline);
+    expect(frameAt(film, timeline, viewport, move.end).distanceSoFar).toBeCloseTo(flight, 3);
+    const halfway = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+    expect(halfway.distanceSoFar).toBeCloseTo(flight * halfway.legProgress[0]!, 3);
+    expect(frameAt(film, timeline, viewport, timeline.duration).distanceSoFar).toBeCloseTo(flight + road, 3);
+    expect(overviewFrame(film, viewport).distanceSoFar).toBeCloseTo(flight + road, 3);
+  });
+
+  it('keeps every segment in place when a pending road leg gets its route', () => {
+    const film = makeFilm([[126.98, 37.57], [129.07, 35.18], [126.5, 33.5]]);
+    film.legs.forEach((leg) => { leg.mode = 'drive'; leg.vehicle = 'car'; leg.status = 'pending'; });
+    const waiting = buildTimeline(film, viewport);
+    film.legs[0]!.geometry = [[126.98, 37.57], [127.5, 36.5], [128.6, 35.9], [129.07, 35.18]];
+    film.legs[0]!.status = 'ok';
+    const routed = buildTimeline(film, viewport);
+    expect(routed.segments).toEqual(waiting.segments);
+    expect(routed.legLengths[0]).toBeGreaterThan(waiting.legLengths[0]!);
+  });
+
   it('hides disabled vehicles and preserves a stationary zero-length route', () => {
     const film = makeFilm([[10, 10], [10, 10]]);
     film.legs[0]!.geometry = [[10, 10], [10, 10], [10, 10]];

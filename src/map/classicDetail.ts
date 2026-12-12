@@ -3,14 +3,11 @@
 import type { ExpressionSpecification, LayerSpecification, MapLibreMap } from 'maplibre-gl';
 import type { LabelLanguage } from '../core/types';
 import { localizedLayer } from './labelLanguage';
-import { LAYER, visitedFillOpacity } from './layers';
+import { LAYER } from './layers';
 import { CLASSIC, CLASSIC_DETAIL_MIN_ZOOM as DETAIL_MIN_ZOOM, CLASSIC_DETAIL_SOURCE as DETAIL_SOURCE, CLASSIC_LAYER, FONT_BOLD, FONT_REGULAR, OPENFREEMAP_TILES, OPEN_MAP_TILES_NAME } from './styles';
 
 const FADE_START_ZOOM = 5;
 const FADE_END_ZOOM = 6;
-/** The visited-country fill follows the atlas's coarse coast, so it bows out as the detailed coast takes over. */
-const VISITED_FADE_START_ZOOM = 5.5;
-const VISITED_FADE_END_ZOOM = 7.5;
 
 const LAND_LAYER = 'detail-land';
 const ROAD = '#ffffff';
@@ -133,14 +130,16 @@ const PLACED: readonly { before: string; layer: LayerSpecification }[] = [
     [15, 2.2],
     [17, 7],
   ]),
-  ...roadLayers('detail-road-main', ['primary', 'secondary'], 9.5, [
-    [9.5, 0.4],
+  ...roadLayers('detail-road-main', ['primary', 'secondary'], 9, [
+    [9, 0.5],
+    [10, 1.2],
     [14, 3.2],
     [17, 10],
   ]),
-  ...roadLayers('detail-road-highway', ['motorway', 'trunk'], 7, [
-    [7, 0.5],
-    [10, 1.5],
+  ...roadLayers('detail-road-highway', ['motorway', 'trunk'], 6, [
+    [6, 0.6],
+    [9, 1.4],
+    [12, 3],
     [14, 5],
     [17, 14],
   ]),
@@ -164,12 +163,12 @@ const PLACED: readonly { before: string; layer: LayerSpecification }[] = [
       type: 'symbol',
       source: DETAIL_SOURCE,
       'source-layer': 'place',
-      minzoom: 8,
+      minzoom: 7,
       filter: ['==', ['get', 'class'], 'town'],
       layout: {
         'text-field': OPEN_MAP_TILES_NAME,
         'text-font': FONT_REGULAR,
-        'text-size': ['interpolate', ['linear'], ['zoom'], 8, 11, 13, 14],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 7, 10.5, 13, 14],
         'text-max-width': 8,
         'symbol-sort-key': ['get', 'rank'],
       },
@@ -213,24 +212,15 @@ export function addClassicDetail(map: MapLibreMap, language: LabelLanguage): voi
  * Hands the coastline over from the atlas to the tiles as the camera closes in. Called once the tiles for the view
  * are on screen: before that the land would hide the atlas's sea with no water of its own to show.
  */
-export function revealClassicDetail(map: MapLibreMap, visitedOpacity: number): void {
+export function revealClassicDetail(map: MapLibreMap): void {
   if (!map.getLayer(LAND_LAYER)) return;
   map.setPaintProperty(LAND_LAYER, 'background-opacity', fadeIn());
   map.setPaintProperty(CLASSIC_LAYER.borders, 'line-opacity', fadeOut());
   map.setPaintProperty(CLASSIC_LAYER.coastline, 'line-opacity', fadeOut());
-  map.setPaintProperty(LAYER.countryVisited, 'fill-opacity', [
-    'interpolate',
-    ['linear'],
-    ['zoom'],
-    VISITED_FADE_START_ZOOM,
-    visitedFillOpacity(visitedOpacity),
-    VISITED_FADE_END_ZOOM,
-    0,
-  ]);
 }
 
 /** Back to the atlas alone, for when the tiles cannot be loaded. */
-export function removeClassicDetail(map: MapLibreMap, visitedOpacity: number): void {
+export function removeClassicDetail(map: MapLibreMap): void {
   for (const { layer } of PLACED) {
     if (map.getLayer(layer.id)) map.removeLayer(layer.id);
   }
@@ -238,5 +228,4 @@ export function removeClassicDetail(map: MapLibreMap, visitedOpacity: number): v
   if (!map.getLayer(CLASSIC_LAYER.borders)) return;
   map.setPaintProperty(CLASSIC_LAYER.borders, 'line-opacity', 1);
   map.setPaintProperty(CLASSIC_LAYER.coastline, 'line-opacity', 1);
-  map.setPaintProperty(LAYER.countryVisited, 'fill-opacity', visitedFillOpacity(visitedOpacity));
 }

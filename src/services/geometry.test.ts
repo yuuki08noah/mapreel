@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { LngLat } from '../core/types';
-import { distanceMeters } from '../core/geo';
-import { makeLongitudesContinuous, simplifyPath } from './geometry';
-import { directPath } from './routing';
+import { distanceMeters, mercatorX, mercatorY } from '../core/geo';
+import { flightArcPath, greatCirclePath, makeLongitudesContinuous, simplifyPath } from './geometry';
+import { directPath, travelDistanceMeters } from './routing';
 
 const TOKYO: LngLat = [139.6917, 35.6895];
 const LOS_ANGELES: LngLat = [-118.2437, 34.0522];
@@ -15,8 +15,7 @@ describe('directPath', () => {
     expect(path[path.length - 1][1]).toBe(LOS_ANGELES[1]);
     for (let index = 1; index < path.length; index++) {
       const step = path[index][0] - path[index - 1][0];
-      expect(step).toBeGreaterThan(0);
-      expect(step).toBeLessThan(2);
+      expect(Math.abs(step)).toBeLessThan(3);
     }
     expect(path.some((point) => point[0] > 180)).toBe(true);
   });
@@ -24,11 +23,11 @@ describe('directPath', () => {
   it('runs westwards past -180 on the way back', () => {
     const path = directPath(LOS_ANGELES, TOKYO, 'flight');
     expect(path[path.length - 1][0]).toBeCloseTo(TOKYO[0] - 360, 9);
-    for (let index = 1; index < path.length; index++) expect(path[index][0]).toBeLessThan(path[index - 1][0]);
+    for (let index = 1; index < path.length; index++) expect(Math.abs(path[index][0] - path[index - 1][0])).toBeLessThan(3);
   });
 
   it('densifies a great circle to one point about every 50 km and bows it towards the pole', () => {
-    const path = directPath(TOKYO, LOS_ANGELES, 'flight');
+    const path = directPath(TOKYO, LOS_ANGELES, 'sea');
     const totalMeters = distanceMeters(TOKYO, LOS_ANGELES);
     expect(path.length).toBe(Math.ceil(totalMeters / 50_000) + 1);
     for (let index = 1; index < path.length; index++) {
@@ -39,8 +38,10 @@ describe('directPath', () => {
     expect(Math.max(...path.map((point) => point[1]))).toBeGreaterThan(45);
   });
 
-  it('follows the same great circle for sea legs', () => {
-    expect(directPath(TOKYO, LOS_ANGELES, 'sea')).toEqual(directPath(TOKYO, LOS_ANGELES, 'flight'));
+  it('adds a visible flight arc without bending sea routes', () => {
+    expect(directPath(TOKYO, LOS_ANGELES, 'sea')).toEqual(greatCirclePath(TOKYO, LOS_ANGELES));
+    expect(directPath(TOKYO, LOS_ANGELES, 'flight')).toEqual(flightArcPath(TOKYO, LOS_ANGELES));
+    expect(directPath(TOKYO, LOS_ANGELES, 'flight')).not.toEqual(directPath(TOKYO, LOS_ANGELES, 'sea'));
   });
 
   it('draws a densified straight map line for the line mode, also the short way across the antimeridian', () => {
@@ -58,10 +59,71 @@ describe('directPath', () => {
   });
 
   it('returns just the two endpoints for a hop shorter than the densification step', () => {
-    expect(directPath([126.97, 37.55], [127.0, 37.57], 'flight')).toEqual([
+    expect(directPath([126.97, 37.55], [127.0, 37.57], 'sea')).toEqual([
       [126.97, 37.55],
       [127.0, 37.57],
     ]);
+  });
+});
+
+describe('flightArcPath', () => {
+  it('preserves exact endpoints and visibly bows even a short flight', () => {
+    const from: LngLat = [126.97, 37.55];
+    const to: LngLat = [127.0, 37.57];
+    const path = flightArcPath(from, to);
+    expect(path[0]).toEqual(from);
+    expect(path[path.length - 1]).toEqual(to);
+    expect(path.length).toBeGreaterThanOrEqual(64);
+    expect(path.length).toBeLessThanOrEqual(128);
+  });
+
+  it.each([
+    [[0, 0], [8, 0]],
+    [[8, 0], [0, 0]],
+    [[1, -4], [1, 4]],
+    [[1, 4], [1, -4]],
+  ] as Array<[LngLat, LngLat]>)('bows to the left of travel from %s to %s', (from, to) => {
+    const path = flightArcPath(from, to);
+    const horizontal = mercatorX(to[0]) - mercatorX(from[0]);
+    const vertical = mercatorY(to[1]) - mercatorY(from[1]);
+    const length = Math.hypot(horizontal, vertical);
+    const offsets = path.map((point, index) => {
+      const fraction = index / (path.length - 1);
+      const deltaX = mercatorX(point[0]) - (mercatorX(from[0]) + horizontal * fraction);
+      const deltaY = mercatorY(point[1]) - (mercatorY(from[1]) + vertical * fraction);
+      return (vertical * deltaX - horizontal * deltaY) / length;
+    });
+    expect(Math.min(...offsets)).toBeGreaterThanOrEqual(-1e-12);
+    const peakFraction = Math.max(...offsets) / length;
+    expect(peakFraction).toBeGreaterThanOrEqual(0.12);
+    expect(peakFraction).toBeLessThanOrEqual(0.18);
+    expect(offsets[1]).toBeLessThan(length * 0.001);
+    expect(offsets[offsets.length - 2]).toBeLessThan(length * 0.001);
+  });
+
+  it('keeps coincident stops finite', () => {
+    expect(flightArcPath(TOKYO, TOKYO)).toEqual([TOKYO, TOKYO]);
+  });
+});
+
+describe('travelDistanceMeters', () => {
+  it('uses endpoint great-circle distance for flights instead of their longer visual arc', () => {
+    const from: LngLat = [0, 0];
+    const to: LngLat = [8, 0];
+    const path = flightArcPath(from, to);
+    const flightDistance = travelDistanceMeters('flight', from, to, path);
+    expect(flightDistance).toBe(distanceMeters(from, to));
+    expect(travelDistanceMeters('line', from, to, path)).toBeGreaterThan(flightDistance * 1.04);
+  });
+
+  it('sums the actual geometry for ground and sea travel', () => {
+    const from: LngLat = [0, 0];
+    const to: LngLat = [1, 0];
+    const via: LngLat = [0.5, 1];
+    const expected = distanceMeters(from, via) + distanceMeters(via, to);
+    for (const mode of ['drive', 'train', 'walk', 'bike', 'sea', 'line'] as const) {
+      expect(travelDistanceMeters(mode, from, to, [from, via, to])).toBe(expected);
+    }
   });
 });
 
