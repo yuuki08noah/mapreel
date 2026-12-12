@@ -81,7 +81,7 @@ export function interpolateView(start: ProjectedView, end: ProjectedView, progre
 export function keepVisible(camera: ProjectedView, x: number, y: number, viewport: Viewport): void {
   const horizontalDistance = Math.abs(x - camera.x);
   const verticalDistance = Math.abs(y - camera.y);
-  const horizontalScale = horizontalDistance === 0 ? Infinity : viewport.width * 0.34 / (512 * horizontalDistance);
-  const verticalScale = verticalDistance === 0 ? Infinity : viewport.height * 0.28 / (512 * verticalDistance);
+  const horizontalScale = horizontalDistance === 0 ? Infinity : viewport.width * 0.45 / (512 * horizontalDistance);
+  const verticalScale = verticalDistance === 0 ? Infinity : viewport.height * 0.45 / (512 * verticalDistance);
   camera.zoom = Math.min(camera.zoom, Math.log2(Math.min(horizontalScale, verticalScale)));
 }

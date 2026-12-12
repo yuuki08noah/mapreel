@@ -60,32 +60,30 @@ interface PreparedPath {
   bounds: Bounds;
 }
 
-interface MotionChain {
-  firstLeg: number;
-  lastLeg: number;
-  start: number;
-  end: number;
-}
-
 interface MoveTiming {
   start: number;
   end: number;
   startSlope: number;
   endSlope: number;
-  chain: MotionChain | null;
 }
 
 interface MotionPlan {
   moves: MoveTiming[];
 }
 
-interface ChainCamera {
-  motion: MotionChain;
-  tangentX: Float64Array;
-  tangentY: Float64Array;
-  zoomTimes: Float64Array;
-  zoomValues: Float64Array;
-  zoomSlopes: Float64Array;
+interface CameraTransition {
+  start: number;
+  end: number;
+  from: ProjectedView;
+  to: ProjectedView;
+  anchorX: number;
+  anchorY: number;
+  startSpan: number;
+  endSpan: number;
+  startVelocityX: number;
+  startVelocityY: number;
+  endVelocityX: number;
+  endVelocityY: number;
 }
 
 interface CameraPlan {
@@ -93,11 +91,13 @@ interface CameraPlan {
   height: number;
   holds: ProjectedView[];
   overview: ProjectedView;
-  legOverviews: ProjectedView[];
-  flights: FlightPath[];
-  intro: FlightPath | null;
+  legFrames: ProjectedView[];
+  followZooms: Float64Array;
+  introStart: ProjectedView;
+  introEnd: ProjectedView;
   outro: FlightPath | null;
-  chains: (ChainCamera | null)[];
+  entries: (CameraTransition | null)[];
+  exits: (CameraTransition | null)[];
 }
 
 interface TimelineData {
@@ -164,127 +164,173 @@ function projectedFit(bounds: Bounds, viewport: Viewport): ProjectedView {
   };
 }
 
-const MAX_AUTOMATIC_ZOOM = 15;
+const MIN_CAMERA_ZOOM = 0.5;
+const MAX_CAMERA_ZOOM = 16;
 
-/** Short hops are framed closer and long ones wider: +0.6 zoom for a 3 km hop, about +0.35 at 30 km, -0.5 past 2,000 km. */
 function distanceZoomOffset(meters: number): number {
   return clamp(0.35 - 0.45 * Math.log10(Math.max(meters / 1000, 1) / 30), -0.6, 0.6);
 }
 
-function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bounds: Bounds, viewport: Viewport, motion: MotionPlan | null = null): CameraPlan {
-  const holds = stops.map((stop, index): ProjectedView => {
+function fitLeg(path: PreparedPath, viewport: Viewport): ProjectedView {
+  const left = mercatorX(path.bounds[0][0]);
+  const right = mercatorX(path.bounds[1][0]);
+  const top = mercatorY(path.bounds[1][1]);
+  const bottom = mercatorY(path.bounds[0][1]);
+  const x = (left + right) / 2;
+  const y = (top + bottom) / 2;
+  const minimumSpan = path.length < 300 ? 600 / (EARTH_CIRCUMFERENCE * Math.cos(latitudeFromMercator(y) * Math.PI / 180)) : 0;
+  const width = Math.max(right - left, minimumSpan);
+  const height = Math.max(bottom - top, minimumSpan);
+  const scale = Math.min(viewport.width * 2 / 3 / (512 * width), viewport.height * 2 / 3 / (512 * height));
+  return { x, y, zoom: clamp(Math.log2(scale), MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM) };
+}
+
+function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bounds: Bounds, viewport: Viewport): CameraPlan {
+  const followZooms = new Float64Array(paths.length);
+  const stopZooms = film.legs.some((leg) => leg.camera === 'follow') ? stops.map((stop, index) => {
     let nearestDistance = Infinity;
     for (let neighbour = 0; neighbour < stops.length; neighbour++) {
       if (neighbour !== index) nearestDistance = Math.min(nearestDistance, distanceMeters(stop, stops[neighbour]!));
     }
-    const projectedDiameter = nearestDistance / (EARTH_CIRCUMFERENCE * Math.cos(stop[1] * Math.PI / 180));
-    const automaticZoom = Number.isFinite(nearestDistance) && nearestDistance > 0
-      ? clamp(Math.log2(Math.min(viewport.width, viewport.height) * 0.8 / (512 * projectedDiameter)) + distanceZoomOffset(nearestDistance), 2, MAX_AUTOMATIC_ZOOM)
+    const diameter = nearestDistance / (EARTH_CIRCUMFERENCE * Math.cos(stop[1] * Math.PI / 180));
+    return Number.isFinite(nearestDistance) && nearestDistance > 0
+      ? clamp(Math.log2(Math.min(viewport.width, viewport.height) * 0.8 / (512 * diameter)) + distanceZoomOffset(nearestDistance), 2, 15)
       : 7;
-    return { x: mercatorX(stop[0]), y: mercatorY(stop[1]), zoom: film.stops[index]!.zoom ?? automaticZoom };
+  }) : [];
+  const legFrames = paths.map((path, index): ProjectedView => {
+    const leg = film.legs[index]!;
+    if (leg.camera === 'follow') {
+      followZooms[index] = leg.zoom ?? Math.min(stopZooms[index]!, stopZooms[index + 1]!);
+      return { x: mercatorX(stops[index]![0]), y: mercatorY(stops[index]![1]), zoom: followZooms[index]! };
+    }
+    const frame = leg.camera === 'overview' ? projectedFit(path.bounds, viewport) : fitLeg(path, viewport);
+    frame.zoom = leg.zoom ?? clamp(frame.zoom, MIN_CAMERA_ZOOM, MAX_CAMERA_ZOOM);
+    return frame;
+  });
+  const holds = stops.map((stop, index): ProjectedView => {
+    const arrivingLeg = Math.max(0, index - 1);
+    const frame = legFrames[arrivingLeg];
+    const stopZoom = film.stops[index]!.zoom;
+    if (stopZoom !== null || !frame || film.legs[arrivingLeg]!.camera === 'follow') {
+      return { x: mercatorX(stop[0]), y: mercatorY(stop[1]), zoom: stopZoom ?? frame?.zoom ?? 7 };
+    }
+    return frame;
   });
   let overview: ProjectedView;
   if (stops.length === 0) overview = { x: mercatorX(0), y: mercatorY(20), zoom: 1.2 };
   else if (stops.length === 1) overview = { x: holds[0]!.x, y: holds[0]!.y, zoom: 5 };
   else overview = projectedFit(bounds, viewport);
-  const legOverviews = paths.map((path) => projectedFit(path.bounds, viewport));
+  const first = legFrames[0] ?? holds[0] ?? overview;
   return {
-    width: viewport.width,
-    height: viewport.height,
-    holds,
-    overview,
-    legOverviews,
-    flights: paths.map((_, index) => createFlight(holds[index]!, holds[index + 1]!, viewport)),
-    intro: holds.length > 0 ? createFlight(overview, holds[0]!, viewport) : null,
-    outro: holds.length > 0 ? createFlight(holds[holds.length - 1]!, overview, viewport) : null,
-    chains: motion ? createChainCameras(film, holds, legOverviews, motion) : [],
+    width: viewport.width, height: viewport.height, holds, overview, legFrames, followZooms,
+    introStart: first, introEnd: first, outro: null,
+    entries: new Array<CameraTransition | null>(paths.length).fill(null),
+    exits: new Array<CameraTransition | null>(paths.length).fill(null),
   };
 }
 
 function createMotionPlan(timeline: Timeline, paths: PreparedPath[]): MotionPlan {
   const moves: MoveTiming[] = new Array(paths.length);
   for (const segment of timeline.segments) {
-    if (segment.kind === 'move') moves[segment.legIndex!] = { start: segment.start, end: segment.end, startSlope: 0, endSlope: 0, chain: null };
+    if (segment.kind === 'move') moves[segment.legIndex!] = { start: segment.start, end: segment.end, startSlope: 0, endSlope: 0 };
   }
-  let firstLeg = 0;
-  for (let index = 0; index < moves.length; index++) {
+  for (let index = 0; index < moves.length - 1; index++) {
     const move = moves[index]!;
-    const next = moves[index + 1];
-    if (next && move.end === next.start) {
+    const next = moves[index + 1]!;
+    if (move.end === next.start) {
       const speed = paths[index]!.length / (move.end - move.start);
       const nextSpeed = paths[index + 1]!.length / (next.end - next.start);
       const sharedSpeed = speed + nextSpeed === 0 ? 0 : 2 * speed * nextSpeed / (speed + nextSpeed);
       move.endSlope = speed === 0 ? 0 : sharedSpeed / speed;
       next.startSlope = nextSpeed === 0 ? 0 : sharedSpeed / nextSpeed;
-    } else {
-      const chain: MotionChain = { firstLeg, lastLeg: index, start: moves[firstLeg]!.start, end: move.end };
-      for (let legIndex = firstLeg; legIndex <= index; legIndex++) moves[legIndex]!.chain = chain;
-      firstLeg = index + 1;
     }
   }
   return { moves };
 }
 
-function createChainCameras(film: Film, holds: ProjectedView[], legOverviews: ProjectedView[], motion: MotionPlan): (ChainCamera | null)[] {
-  const cameras = new Array<ChainCamera | null>(motion.moves.length).fill(null);
-  for (let firstLeg = 0; firstLeg < motion.moves.length;) {
-    const chain = motion.moves[firstLeg]!.chain!;
-    const count = chain.lastLeg - firstLeg + 1;
-    if (count > 1) {
-      const tangentX = new Float64Array(count + 1);
-      const tangentY = new Float64Array(count + 1);
-      const zoomTimes = new Float64Array(count + 2);
-      const zoomValues = new Float64Array(count + 2);
-      const zoomSlopes = new Float64Array(count + 2);
-      zoomTimes[0] = chain.start;
-      zoomTimes[count + 1] = chain.end;
-      zoomValues[0] = holds[firstLeg]!.zoom;
-      zoomValues[count + 1] = holds[chain.lastLeg + 1]!.zoom;
-      for (let index = 0; index < count; index++) {
-        const legIndex = firstLeg + index;
-        const move = motion.moves[legIndex]!;
-        const leg = film.legs[legIndex]!;
-        const holdZoom = Math.min(holds[legIndex]!.zoom, holds[legIndex + 1]!.zoom);
-        zoomTimes[index + 1] = (move.start + move.end) / 2;
-        zoomValues[index + 1] = leg.zoom ?? (leg.camera === 'follow' ? clamp(holdZoom, 2, MAX_AUTOMATIC_ZOOM) : Math.min(holdZoom, legOverviews[legIndex]!.zoom - 0.2));
-        if (index > 0) {
-          const previous = holds[legIndex - 1]!;
-          const next = holds[legIndex + 1]!;
-          const span = move.end - motion.moves[legIndex - 1]!.start;
-          tangentX[index] = (next.x - previous.x) / span;
-          tangentY[index] = (next.y - previous.y) / span;
-        }
-      }
-      for (let index = 1; index <= count; index++) {
-        const before = zoomTimes[index]! - zoomTimes[index - 1]!;
-        const after = zoomTimes[index + 1]! - zoomTimes[index]!;
-        const incoming = (zoomValues[index]! - zoomValues[index - 1]!) / before;
-        const outgoing = (zoomValues[index + 1]! - zoomValues[index]!) / after;
-        if (incoming * outgoing > 0) {
-          const incomingWeight = 2 * after + before;
-          const outgoingWeight = after + 2 * before;
-          zoomSlopes[index] = (incomingWeight + outgoingWeight) / (incomingWeight / incoming + outgoingWeight / outgoing);
-        }
-      }
-      const camera: ChainCamera = { motion: chain, tangentX, tangentY, zoomTimes, zoomValues, zoomSlopes };
-      for (let index = firstLeg; index <= chain.lastLeg; index++) cameras[index] = camera;
-    }
-    firstLeg = chain.lastLeg + 1;
-  }
-  return cameras;
+function cameraViewAt(film: Film, data: TimelineData, legIndex: number, time: number): ProjectedView {
+  if (film.legs[legIndex]!.camera !== 'follow') return data.camera.legFrames[legIndex]!;
+  const move = data.motion!.moves[legIndex]!;
+  const progress = interpolateHermite(0, 1, move.startSlope, move.endSlope, clamp((time - move.start) / (move.end - move.start), 0, 1));
+  positionAt(data.paths[legIndex]!, progress, data.position);
+  return { x: mercatorX(data.position.longitude), y: mercatorY(data.position.latitude), zoom: data.camera.followZooms[legIndex]! };
 }
 
-function chainZoomAt(camera: ChainCamera, time: number): number {
-  let lower = 0;
-  let upper = camera.zoomTimes.length - 1;
-  while (upper - lower > 1) {
-    const middle = (lower + upper) >>> 1;
-    if (camera.zoomTimes[middle]! <= time) lower = middle;
-    else upper = middle;
+function createCameraTransition(film: Film, data: TimelineData, start: number, end: number, from: ProjectedView, to: ProjectedView, fromLeg: number | null, toLeg: number | null): CameraTransition {
+  const stop = data.stops[toLeg ?? fromLeg! + 1]!;
+  const transition: CameraTransition = {
+    start, end, from, to, anchorX: mercatorX(stop[0]), anchorY: mercatorY(stop[1]),
+    startSpan: Math.pow(2, -from.zoom), endSpan: Math.pow(2, -to.zoom),
+    startVelocityX: 0, startVelocityY: 0, endVelocityX: 0, endVelocityY: 0,
+  };
+  for (const side of ['start', 'end'] as const) {
+    const legIndex = side === 'start' ? fromLeg : toLeg;
+    if (legIndex === null || film.legs[legIndex]!.camera !== 'follow') continue;
+    const move = data.motion!.moves[legIndex]!;
+    const time = side === 'start' ? start : end;
+    const beforeTime = Math.max(move.start, time - 0.0001);
+    const afterTime = Math.min(move.end, time + 0.0001);
+    const before = cameraViewAt(film, data, legIndex, beforeTime);
+    const after = cameraViewAt(film, data, legIndex, afterTime);
+    const velocityX = (after.x - before.x) / (afterTime - beforeTime);
+    const velocityY = (after.y - before.y) / (afterTime - beforeTime);
+    if (side === 'start') {
+      transition.startVelocityX = velocityX;
+      transition.startVelocityY = velocityY;
+    } else {
+      transition.endVelocityX = velocityX;
+      transition.endVelocityY = velocityY;
+    }
   }
-  const duration = camera.zoomTimes[upper]! - camera.zoomTimes[lower]!;
-  return interpolateHermite(camera.zoomValues[lower]!, camera.zoomValues[upper]!, camera.zoomSlopes[lower]! * duration,
-    camera.zoomSlopes[upper]! * duration, clamp((time - camera.zoomTimes[lower]!) / duration, 0, 1));
+  return transition;
+}
+
+function configureCameraTransitions(film: Film, data: TimelineData, timeline: Timeline): void {
+  const moves = data.motion!.moves;
+  const camera = data.camera;
+  const held = new Array<boolean>(film.stops.length).fill(false);
+  for (const segment of timeline.segments) if (segment.kind === 'hold') held[segment.stopIndex!] = true;
+  if (held[0]) camera.introEnd = camera.holds[0]!;
+  for (let index = 0; index < moves.length; index++) {
+    const move = moves[index]!;
+    const edge = Math.min(0.45, (move.end - move.start) * 0.45);
+    if (held[index]) {
+      const end = move.start + edge;
+      camera.entries[index] = createCameraTransition(film, data, move.start, end, camera.holds[index]!, cameraViewAt(film, data, index, end), null, index);
+    }
+    if (held[index + 1]) {
+      const start = move.end - edge;
+      camera.exits[index] = createCameraTransition(film, data, start, move.end, cameraViewAt(film, data, index, start), camera.holds[index + 1]!, index, null);
+    }
+    const next = moves[index + 1];
+    if (next && move.end === next.start) {
+      const halfWindow = Math.min(edge, (next.end - next.start) * 0.45);
+      const start = move.end - halfWindow;
+      const end = move.end + halfWindow;
+      const transition = createCameraTransition(film, data, start, end, cameraViewAt(film, data, index, start), cameraViewAt(film, data, index + 1, end), index, index + 1);
+      camera.exits[index] = transition;
+      camera.entries[index + 1] = transition;
+    }
+  }
+  if (film.stops.length > 0) {
+    const lastStop = film.stops.length - 1;
+    const finalView = held[lastStop] || moves.length === 0 ? camera.holds[lastStop]! : cameraViewAt(film, data, moves.length - 1, moves[moves.length - 1]!.end);
+    camera.outro = createFlight(finalView, camera.overview, { width: camera.width, height: camera.height });
+  }
+}
+
+function transitionCameraAt(transition: CameraTransition, time: number, output: ProjectedView): void {
+  const duration = transition.end - transition.start;
+  const progress = clamp((time - transition.start) / duration, 0, 1);
+  output.zoom = mix(transition.from.zoom, transition.to.zoom, ease(progress));
+  const span = Math.pow(2, -output.zoom);
+  // Interpolating screen-space offsets around the shared stop keeps it visible while the lens changes scale.
+  output.x = transition.anchorX + interpolateHermite((transition.from.x - transition.anchorX) / transition.startSpan,
+    (transition.to.x - transition.anchorX) / transition.endSpan, transition.startVelocityX * duration / transition.startSpan,
+    transition.endVelocityX * duration / transition.endSpan, progress) * span;
+  output.y = transition.anchorY + interpolateHermite((transition.from.y - transition.anchorY) / transition.startSpan,
+    (transition.to.y - transition.anchorY) / transition.endSpan, transition.startVelocityY * duration / transition.startSpan,
+    transition.endVelocityY * duration / transition.endSpan, progress) * span;
 }
 
 function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
@@ -395,7 +441,7 @@ export function buildTimeline(film: Film, viewport: Viewport): Timeline {
   if (film.stops.length > 0) append('outro', film.settings.outro ? 3.2 : 0.4);
   const timeline = { duration, segments, legLengths: data.paths.map((path) => path.length), totalDistance: data.prefixDistances[data.paths.length]! };
   data.motion = createMotionPlan(timeline, data.paths);
-  data.camera.chains = createChainCameras(film, data.camera.holds, data.camera.legOverviews, data.motion);
+  configureCameraTransitions(film, data, timeline);
   timelineData.set(timeline, data);
   return timeline;
 }
@@ -408,10 +454,11 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
   }
   if (!data.motion) {
     data.motion = createMotionPlan(timeline, data.paths);
-    data.camera.chains = createChainCameras(film, data.camera.holds, data.camera.legOverviews, data.motion);
+    configureCameraTransitions(film, data, timeline);
   }
   if (data.camera.width !== viewport.width || data.camera.height !== viewport.height) {
-    data.camera = createCameraPlan(film, data.stops, data.paths, data.bounds, viewport, data.motion);
+    data.camera = createCameraPlan(film, data.stops, data.paths, data.bounds, viewport);
+    configureCameraTransitions(film, data, timeline);
   }
   const time = clamp(t, 0, timeline.duration);
   const segment = segmentAt(timeline, time);
@@ -425,17 +472,15 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
   let activeStop: number | null = null;
   let finishedLegs = 0;
   let distanceSoFar = 0;
-  let pitch = 0;
+  let pitch = film.settings.terrain3d ? 35 : 0;
   if (segment.kind === 'intro') {
-    if (cameraPlan.intro) fly(cameraPlan.intro, progress, view);
-    if (film.settings.terrain3d) pitch = 50 * progress;
+    interpolateView(cameraPlan.introStart, cameraPlan.introEnd, progress, view);
   } else if (segment.kind === 'hold') {
     activeStop = segment.stopIndex!;
     reachedStops = activeStop + 1;
     finishedLegs = activeStop;
     const hold = cameraPlan.holds[activeStop]!;
     interpolateView(hold, hold, 0, view);
-    if (film.settings.terrain3d) pitch = 50;
   } else if (segment.kind === 'move') {
     const legIndex = segment.legIndex!;
     const leg = film.legs[legIndex]!;
@@ -452,48 +497,20 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     finishedLegs = legIndex;
     legProgress[legIndex] = progress;
     distanceSoFar = data.travelled[legIndex]! * progress;
-    const start = cameraPlan.holds[legIndex]!;
-    const end = cameraPlan.holds[legIndex + 1]!;
-    const envelope = Math.sin(Math.PI * progress) ** 2;
-    const chained = cameraPlan.chains[legIndex];
-    if (chained) {
-      const index = legIndex - chained.motion.firstLeg;
-      view.x = interpolateHermite(start.x, end.x, chained.tangentX[index]! * duration, chained.tangentX[index + 1]! * duration, rawProgress);
-      view.y = interpolateHermite(start.y, end.y, chained.tangentY[index]! * duration, chained.tangentY[index + 1]! * duration, rawProgress);
-      const following = Math.sin(Math.PI * rawProgress) ** 2 * 0.5;
-      view.x = mix(view.x, vehicleX, following);
-      view.y = mix(view.y, vehicleY, following);
-      view.zoom = chainZoomAt(chained, time);
-      keepVisible(view, vehicleX, vehicleY, viewport);
-    } else if (leg.camera === 'follow') {
+    if (leg.camera === 'follow') {
       view.x = vehicleX;
       view.y = vehicleY;
-      const followZoom = leg.zoom ?? clamp(Math.min(start.zoom, end.zoom), 2, MAX_AUTOMATIC_ZOOM);
-      const entering = ease(clamp(progress / 0.2, 0, 1));
-      const leaving = ease(clamp((progress - 0.8) / 0.2, 0, 1));
-      view.zoom = mix(mix(start.zoom, followZoom, entering), end.zoom, leaving);
-    } else if (leg.camera === 'overview') {
-      const overview = cameraPlan.legOverviews[legIndex]!;
-      if (progress < 0.25) interpolateView(start, overview, ease(progress / 0.25), view);
-      else if (progress > 0.75) interpolateView(overview, end, ease((progress - 0.75) / 0.25), view);
-      else interpolateView(overview, overview, 0, view);
+      view.zoom = cameraPlan.followZooms[legIndex]!;
     } else {
-      fly(cameraPlan.flights[legIndex]!, progress, view);
-      view.x = mix(view.x, vehicleX, envelope * 0.5);
-      view.y = mix(view.y, vehicleY, envelope * 0.5);
-      if (leg.zoom !== null) view.zoom = mix(view.zoom, leg.zoom, envelope);
-      else {
-        const wideZoom = Math.min(start.zoom, end.zoom, cameraPlan.legOverviews[legIndex]!.zoom - 0.5);
-        const entering = ease(clamp(progress / 0.2, 0, 1));
-        const leaving = ease(clamp((progress - 0.8) / 0.2, 0, 1));
-        view.zoom = Math.min(view.zoom, mix(mix(start.zoom, wideZoom, entering), end.zoom, leaving));
-      }
-      keepVisible(view, vehicleX, vehicleY, viewport);
+      const frame = cameraPlan.legFrames[legIndex]!;
+      interpolateView(frame, frame, 0, view);
     }
-    if (film.settings.terrain3d) {
-      const edge = chained ? Math.min(0.6, (chained.motion.end - chained.motion.start) / 3) : 0;
-      const lift = chained ? ease(clamp((time - chained.motion.start) / edge, 0, 1)) * ease(clamp((chained.motion.end - time) / edge, 0, 1)) : envelope;
-      pitch = 50 - 15 * lift;
+    const entry = cameraPlan.entries[legIndex];
+    const exit = cameraPlan.exits[legIndex];
+    const transition = entry && time <= entry.end ? entry : exit && time >= exit.start ? exit : null;
+    if (transition) {
+      transitionCameraAt(transition, time, view);
+      keepVisible(view, vehicleX, vehicleY, viewport);
     }
     if (leg.vehicle !== 'none') {
       const before = data.before;
@@ -514,7 +531,7 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     const rawProgress = clamp((time - segment.start) / (segment.end - segment.start), 0, 1);
     const cameraProgress = film.settings.outro ? ease(clamp(rawProgress / OUTRO_CAMERA_SHARE, 0, 1)) : progress;
     if (cameraPlan.outro) fly(cameraPlan.outro, cameraProgress, view);
-    if (film.settings.terrain3d) pitch = 50 * (1 - cameraProgress);
+    if (film.settings.terrain3d) pitch = 35 * (1 - cameraProgress);
   }
   for (let index = 0; index < finishedLegs; index++) legProgress[index] = 1;
   distanceSoFar += data.prefixDistances[finishedLegs]!;

@@ -42,6 +42,25 @@ function screenOffset(frame: FrameState, point: LngLat, size: Viewport): [number
   return [x * scale / size.width, y * scale / size.height];
 }
 
+function projectedPathExtent(frame: FrameState, points: LngLat[], size: Viewport): [number, number] {
+  let longitude = points[0]![0];
+  let left = Infinity;
+  let right = -Infinity;
+  let top = Infinity;
+  let bottom = -Infinity;
+  for (const point of points) {
+    longitude = unwrapLongitude(point[0], longitude);
+    const x = mercatorX(longitude);
+    const y = mercatorY(point[1]);
+    left = Math.min(left, x);
+    right = Math.max(right, x);
+    top = Math.min(top, y);
+    bottom = Math.max(bottom, y);
+  }
+  const scale = 512 * Math.pow(2, frame.camera.zoom);
+  return [(right - left) * scale / size.width, (bottom - top) * scale / size.height];
+}
+
 function assertContinuous(film: Film, size = viewport): void {
   const timeline = buildTimeline(film, size);
   let previous = frameAt(film, timeline, size, 0);
@@ -57,8 +76,9 @@ function assertContinuous(film: Film, size = viewport): void {
   for (const segment of timeline.segments.slice(1)) {
     const before = frameAt(film, timeline, size, segment.start - 0.000001);
     const after = frameAt(film, timeline, size, segment.start + 0.000001);
-    expect(Math.abs(unwrapLongitude(after.camera.center[0], before.camera.center[0]) - before.camera.center[0])).toBeLessThan(0.0001);
-    expect(Math.abs(after.camera.center[1] - before.camera.center[1])).toBeLessThan(0.0001);
+    const seamOffset = screenOffset(before, after.camera.center, size);
+    expect(Math.abs(seamOffset[0])).toBeLessThan(0.0001);
+    expect(Math.abs(seamOffset[1])).toBeLessThan(0.0001);
     expect(Math.abs(after.camera.zoom - before.camera.zoom)).toBeLessThan(0.0001);
     expect(Math.abs(after.camera.pitch - before.camera.pitch)).toBeLessThan(0.0001);
   }
@@ -370,25 +390,29 @@ describe('camera framing', () => {
     assertContinuous(film, { width: 540, height: 960 });
   });
 
-  it('keeps eastbound multi-leg tracks and arrival holds in the same wrapped world', () => {
+  it('keeps eastbound world-loop paths and their frames on the same longitude branch', () => {
     const film = makeFilm([[0, 0], [-90, 0], [30, 0], [120, 0]]);
     film.legs[0]!.geometry = [[0, 0], [90, 0], [179, 0], [-90, 0]];
     film.legs[1]!.geometry = [[270, 0], [330, 0], [390, 0]];
     film.legs[2]!.geometry = [[30, 0], [75, 0], [120, 0]];
     const timeline = buildTimeline(film, viewport);
     const expectedEnds = [270, 390, 480];
-    let longitude = 0;
+    const expectedCenters = [135, 330, 435];
     film.legs.forEach((_, index) => {
       const move = moveSegment(timeline, index);
-      for (let sample = 0; sample <= 600; sample++) {
+      const middle = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+      expect(unwrapLongitude(middle.camera.center[0], expectedCenters[index]!)).toBeCloseTo(expectedCenters[index]!, 8);
+      const arriving = frameAt(film, timeline, viewport, move.end - 0.000001);
+      expect(unwrapLongitude(arriving.vehicle!.lngLat[0], expectedEnds[index]!)).toBeCloseTo(expectedEnds[index]!, 3);
+      for (let sample = 0; sample < 600; sample++) {
         const frame = frameAt(film, timeline, viewport, move.start + (move.end - move.start) * sample / 600);
-        longitude = unwrapLongitude(frame.camera.center[0], longitude);
+        const offset = screenOffset(frame, frame.vehicle!.lngLat, viewport);
+        expect(Math.abs(offset[0])).toBeLessThanOrEqual(0.450001);
+        expect(Math.abs(offset[1])).toBeLessThanOrEqual(0.450001);
       }
       const arrival = frameAt(film, timeline, viewport, move.end);
       expect(arrival.reachedStops).toBe(index + 2);
       expect(arrival.activeStop).toBe(index === film.legs.length - 1 ? index + 1 : null);
-      expect(longitude).toBeCloseTo(expectedEnds[index]!, 8);
-      expect(unwrapLongitude(arrival.camera.center[0], expectedEnds[index]!)).toBeCloseTo(expectedEnds[index]!, 8);
     });
     assertContinuous(film);
   });
@@ -414,7 +438,7 @@ describe('camera framing', () => {
     expect(movedOverview.camera.center[1]).toBeCloseTo(40);
   });
 
-  it.each([{ width: 960, height: 540 }, { width: 540, height: 960 }, { width: 540, height: 540 }])('keeps bent roads and long flights inside the central 80% at $width × $height', (size) => {
+  it.each([{ width: 960, height: 540 }, { width: 540, height: 960 }, { width: 540, height: 540 }])('keeps bent roads and long flights inside the central 90% at $width × $height', (size) => {
     for (const film of [curvedRoad(), makeFilm([[139.69, 35.68], [-118.24, 34.05]])]) {
       const timeline = buildTimeline(film, size);
       const segment = moveSegment(timeline);
@@ -422,8 +446,8 @@ describe('camera framing', () => {
         const time = segment.start + (segment.end - segment.start) * sample / 600;
         const frame = frameAt(film, timeline, size, time);
         const offset = screenOffset(frame, frame.vehicle!.lngLat, size);
-        expect(Math.abs(offset[0])).toBeLessThanOrEqual(0.4);
-        expect(Math.abs(offset[1])).toBeLessThanOrEqual(0.4);
+        expect(Math.abs(offset[0])).toBeLessThanOrEqual(0.45);
+        expect(Math.abs(offset[1])).toBeLessThanOrEqual(0.45);
       }
     }
   });
@@ -470,6 +494,7 @@ describe('camera framing', () => {
   it('honours hold/follow zooms and smooths dense road bearings with distance-based look-ahead', () => {
     const film = makeFilm([[0, 0], [0.1, 0]]);
     film.stops[0]!.zoom = 12;
+    film.stops[0]!.pause = 0.4;
     film.stops[1]!.zoom = 11;
     const leg = film.legs[0]!;
     leg.mode = 'drive';
@@ -494,44 +519,108 @@ describe('camera framing', () => {
   });
 });
 
-describe('wider framing', () => {
-  it('frames a 110 km arrival so the previous stop stays just inside the frame, without a follow zoom boost', () => {
-    const film = makeFilm([[0, 0], [1, 0]]);
-    film.stops[0]!.pause = 0.5;
-    film.legs[0]!.camera = 'follow';
-    const timeline = buildTimeline(film, viewport);
-    const hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
-    const arrival = frameAt(film, timeline, viewport, hold.start);
-    const offset = screenOffset(arrival, film.stops[1]!.lngLat, viewport);
-    expect(Math.abs(offset[0])).toBeGreaterThan(0.3);
-    expect(Math.abs(offset[0])).toBeLessThan(0.5);
-    expect(arrival.camera.zoom).toBeGreaterThanOrEqual(2);
-    expect(arrival.camera.zoom).toBeLessThanOrEqual(15);
-    const move = moveSegment(timeline);
-    const following = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
-    expect(following.camera.zoom).toBeLessThanOrEqual(arrival.camera.zoom);
-  });
-
-  it('comfortably shows both endpoints of a long flight at cruise', () => {
-    const film = makeFilm([[139.69, 35.68], [-118.24, 34.05]]);
-    const timeline = buildTimeline(film, viewport);
-    const move = moveSegment(timeline);
-    const frame = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
-    for (const stop of film.stops) {
-      const offset = screenOffset(frame, stop.lngLat, viewport);
-      expect(Math.abs(offset[0])).toBeLessThan(0.4);
-      expect(Math.abs(offset[1])).toBeLessThan(0.4);
+describe('per-leg automatic framing', () => {
+  it('fills two thirds of the limiting viewport dimension without zoom movement for city, road, and flight paths', () => {
+    const examples: { name: string; coordinates: LngLat[]; geometry: LngLat[]; mode: 'drive' | 'flight' }[] = [
+      { name: '3 km city hop', coordinates: [[126.978, 37.566], [127.012, 37.566]], geometry: [], mode: 'drive' },
+      { name: '110 km', coordinates: [[0, 0], [0.99, 0]], geometry: [], mode: 'drive' },
+      { name: '400 km curvy road', coordinates: [[126, 36], [129, 37]], geometry: [[126, 36], [127, 37], [128, 36], [129, 37]], mode: 'drive' },
+      { name: '1,150 km flight arc', coordinates: [[126.98, 37.57], [139.76, 35.68]], geometry: [[126.98, 37.57], [130, 42], [135, 43], [139.76, 35.68]], mode: 'flight' },
+      { name: 'Tokyo to Los Angeles', coordinates: [[139.69, 35.68], [-118.24, 34.05]], geometry: [], mode: 'flight' },
+    ];
+    let minimumFill = Infinity;
+    let maximumFill = 0;
+    let maximumZoomDrift = 0;
+    for (const example of examples) {
+      for (const size of [viewport, { width: 540, height: 960 }, { width: 540, height: 540 }]) {
+        const film = makeFilm(example.coordinates);
+        film.legs[0]!.geometry = example.geometry;
+        film.legs[0]!.mode = example.mode;
+        const timeline = buildTimeline(film, size);
+        const move = moveSegment(timeline);
+        const middle = frameAt(film, timeline, size, (move.start + move.end) / 2);
+        const extent = projectedPathExtent(middle, example.geometry.length ? example.geometry : example.coordinates, size);
+        const fill = Math.max(extent[0], extent[1]);
+        minimumFill = Math.min(minimumFill, fill);
+        maximumFill = Math.max(maximumFill, fill);
+        expect(fill, example.name).toBeGreaterThanOrEqual(0.6);
+        expect(fill, example.name).toBeLessThanOrEqual(0.72);
+        expect(middle.camera.zoom).toBeGreaterThanOrEqual(0.5);
+        expect(middle.camera.zoom).toBeLessThanOrEqual(16);
+        let minimumZoom = Infinity;
+        let maximumZoom = -Infinity;
+        for (let sample = 0; sample <= 80; sample++) {
+          const frame = frameAt(film, timeline, size, move.start + (move.end - move.start) * (0.1 + sample / 100));
+          minimumZoom = Math.min(minimumZoom, frame.camera.zoom);
+          maximumZoom = Math.max(maximumZoom, frame.camera.zoom);
+          expect(frame.camera.center).toEqual(middle.camera.center);
+        }
+        maximumZoomDrift = Math.max(maximumZoomDrift, maximumZoom - minimumZoom);
+        expect(maximumZoom - minimumZoom).toBeLessThan(0.05);
+        expect(frameAt(film, timeline, size, 0).camera).toEqual(middle.camera);
+        assertContinuous(film, size);
+      }
     }
+    process.stdout.write(`Auto framing: ${(minimumFill * 100).toFixed(3)}–${(maximumFill * 100).toFixed(3)}% fill, ${maximumZoomDrift.toFixed(6)} maximum middle-80% zoom drift (15 cases)\n`);
   });
 
-  it('frames a short city hop closer than the old zoom cap', () => {
-    const film = makeFilm([[126.978, 37.566], [127.005, 37.57]]);
+  it('uses at least a 600 metre span for very short legs', () => {
+    const zooms: number[] = [];
+    for (const longitude of [0.0001, 0.001]) {
+      const film = makeFilm([[0, 0], [longitude, 0]]);
+      const timeline = buildTimeline(film, viewport);
+      const move = moveSegment(timeline);
+      const frame = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+      zooms.push(frame.camera.zoom);
+      const visibleMinimumSpan = viewport.height * 2 / 3 / (512 * Math.pow(2, frame.camera.zoom)) * 2 * Math.PI * 6_371_008.8;
+      expect(visibleMinimumSpan).toBeGreaterThan(590);
+      expect(visibleMinimumSpan).toBeLessThan(610);
+    }
+    expect(zooms[0]).toBeCloseTo(zooms[1]!, 10);
+  });
+
+  it('keeps the finished leg frame during photo and final holds', () => {
+    const film = makeFilm([[0, 0], [1, 0], [4, 2]]);
+    film.stops[1]!.photoIds = ['photo'];
     const timeline = buildTimeline(film, viewport);
-    const arrival = frameAt(film, timeline, viewport, timeline.segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === 1)!.start);
-    expect(arrival.camera.zoom).toBeGreaterThan(12);
+    film.legs.forEach((_, index) => {
+      const move = moveSegment(timeline, index);
+      const middle = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+      const hold = timeline.segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === index + 1)!;
+      expect(frameAt(film, timeline, viewport, (hold.start + hold.end) / 2).camera).toEqual(middle.camera);
+    });
+    assertContinuous(film);
+  });
+
+  it('transitions smoothly from a city frame to a continental frame without affecting vehicle motion', () => {
+    const film = makeFilm([[0, 0], [0.03, 0], [100, 30], [100.1, 30]]);
+    film.legs.forEach((leg) => { leg.duration = 6; });
+    const timeline = buildTimeline(film, viewport);
+    for (let index = 0; index < film.legs.length - 1; index++) {
+      const boundary = moveSegment(timeline, index).end;
+      const before = frameAt(film, timeline, viewport, boundary - 0.0001);
+      const at = frameAt(film, timeline, viewport, boundary);
+      const after = frameAt(film, timeline, viewport, boundary + 0.0001);
+      expect(Math.abs((at.camera.zoom - before.camera.zoom) / 0.0001 - (after.camera.zoom - at.camera.zoom) / 0.0001)).toBeLessThan(0.01);
+      expect(vehicleSpeed(film, timeline, boundary - 0.002)).toBeGreaterThan(0);
+      expect(vehicleSpeed(film, timeline, boundary + 0.001)).toBeGreaterThan(0);
+    }
+    assertContinuous(film);
+  });
+
+  it('honours leg zoom during movement and stop zoom only during a hold', () => {
+    const film = makeFilm([[0, 0], [0.03, 0]]);
+    film.legs[0]!.zoom = 10;
+    film.stops[1]!.zoom = 12;
+    const timeline = buildTimeline(film, viewport);
     const move = moveSegment(timeline);
-    const cruise = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
-    for (const stop of film.stops) expect(Math.abs(screenOffset(cruise, stop.lngLat, viewport)[0])).toBeLessThan(0.5);
+    const moving = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+    expect(moving.camera.zoom).toBe(10);
+    const held = frameAt(film, timeline, viewport, move.end + 0.2);
+    expect(held.camera.zoom).toBe(12);
+    expect(held.camera.center[0]).toBeCloseTo(0.03);
+    expect(held.camera.center[1]).toBeCloseTo(0);
+    assertContinuous(film);
   });
 });
 
