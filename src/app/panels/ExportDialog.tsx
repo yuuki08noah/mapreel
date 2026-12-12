@@ -2,10 +2,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { canonicalViewport } from '../../core/defaults';
 import type { Film } from '../../core/types';
+import { intlLocale, localizedMessage, useLanguage } from '../../i18n';
 import type { ExportProgress, ExportWarning } from '../../render/exporter';
 import { Button, Dialog, Notice, Progress } from '../ui';
 import { loadExporter } from './exporterLoader';
 import { formatBytes, formatRemaining, sanitizeFileName } from './format';
+import { exportFailedFallback, exportMessages } from './messages';
 
 export interface ExportJob {
   /** Snapshot taken when the user pressed the button; later edits do not affect a running export. */
@@ -16,18 +18,10 @@ export interface ExportJob {
   file?: FileSystemFileHandle;
 }
 
-const PHASE_LABEL: Record<ExportProgress['phase'], string> = {
-  preparing: '지도를 준비하는 중',
-  rendering: '프레임을 그리는 중',
-  encoding: '인코딩하는 중',
-  finalizing: '파일을 마무리하는 중',
-  done: '완료',
-};
-
 type RunState =
   | { status: 'running' }
   | { status: 'done'; url: string; file: File; shareable: boolean }
-  | { status: 'error'; message: string };
+  | { status: 'error'; error: unknown };
 
 const RUNNING: RunState = { status: 'running' };
 
@@ -48,6 +42,8 @@ function canShareFile(file: File): boolean {
 export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => void }) {
   const { film, limitSeconds } = job;
   const isPreview = limitSeconds !== undefined;
+  const language = useLanguage();
+  const copy = exportMessages[language];
   const viewport = canonicalViewport(film.settings.aspect);
   const [run, setRun] = useState<RunState>(RUNNING);
   const [progress, setProgress] = useState<ExportProgress | null>(null);
@@ -57,7 +53,8 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
   const [warnings, setWarnings] = useState<ExportWarning[]>([]);
   // A failed or cancelled run removes its half-written file, so a retry gets a newly picked one.
   const [target, setTarget] = useState(isPreview ? undefined : job.file);
-  const fileName = `${sanitizeFileName(film.name)}${isPreview ? '-미리보기' : ''}.mp4`;
+  // Named once: a language switch must not restart the export, which depends on the name.
+  const [fileName] = useState(() => `${sanitizeFileName(film.name)}${isPreview ? copy.previewFileSuffix : ''}.mp4`);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
 
@@ -125,8 +122,7 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
         (error: unknown) => {
           if (controller.signal.aborted) return;
           console.error('Export failed', error);
-          const detail = error instanceof Error ? error.message : '';
-          setRun({ status: 'error', message: detail || '알 수 없는 오류로 렌더링이 멈췄어요. 해상도를 낮춰 다시 시도해 보세요.' });
+          setRun({ status: 'error', error });
         },
       )
       .finally(stopWatching);
@@ -180,17 +176,18 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
     });
   };
 
+  const locale = intlLocale(language);
   const stageBox = { aspectRatio: `${viewport.width} / ${viewport.height}`, maxWidth: `calc(52dvh * ${viewport.width / viewport.height})` };
   const fraction = progress && progress.phase !== 'preparing' && progress.totalFrames > 0 ? progress.frame / progress.totalFrames : null;
   const warningNotices = warnings.map((warning) => (
     <Notice key={warning.code} tone="warning">
-      {warning.message}
+      {warning.message[language]}
     </Notice>
   ));
 
-  let title = isPreview ? '미리보기 만드는 중' : 'MP4 내보내는 중';
-  if (run.status === 'done') title = isPreview ? `처음 ${limitSeconds}초 미리보기` : '내보내기 완료';
-  else if (run.status === 'error') title = '내보내지 못했어요';
+  let title = isPreview ? copy.makingPreview : copy.exportingMp4;
+  if (run.status === 'done') title = isPreview ? copy.previewReady(limitSeconds) : copy.exportComplete;
+  else if (run.status === 'error') title = copy.exportFailed;
 
   return (
     <Dialog
@@ -201,29 +198,29 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
       onClose={onClose}
       footer={
         run.status === 'running' ? (
-          <Button onClick={onClose}>취소</Button>
+          <Button onClick={onClose}>{copy.cancel}</Button>
         ) : run.status === 'done' ? (
           target ? (
             <>
-              {run.shareable ? <Button onClick={() => share(run.file)}>공유</Button> : null}
+              {run.shareable ? <Button onClick={() => share(run.file)}>{copy.share}</Button> : null}
               <Button ref={focusWhenMounted} variant="primary" onClick={onClose}>
-                닫기
+                {copy.close}
               </Button>
             </>
           ) : (
             <>
-              <Button onClick={onClose}>닫기</Button>
-              {run.shareable ? <Button onClick={() => share(run.file)}>공유</Button> : null}
+              <Button onClick={onClose}>{copy.close}</Button>
+              {run.shareable ? <Button onClick={() => share(run.file)}>{copy.share}</Button> : null}
               <a ref={focusWhenMounted} className="ui-btn ui-btn--primary ui-btn--md" href={run.url} download={run.file.name}>
-                <span className="ui-btn__content">{isPreview ? '미리보기 저장' : 'MP4 저장'}</span>
+                <span className="ui-btn__content">{isPreview ? copy.savePreview : copy.saveMp4}</span>
               </a>
             </>
           )
         ) : (
           <>
-            <Button onClick={onClose}>닫기</Button>
+            <Button onClick={onClose}>{copy.close}</Button>
             <Button ref={focusWhenMounted} variant="primary" onClick={() => void retry()}>
-              다시 시도
+              {copy.retry}
             </Button>
           </>
         )
@@ -236,20 +233,16 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
           </div>
           <div className="export-run__status">
             <div className="export-run__line">
-              <span>{PHASE_LABEL[progress?.phase ?? 'preparing']}</span>
+              <span>{copy.phases[progress?.phase ?? 'preparing']}</span>
               <span className="export-run__numbers">
-                {progress && progress.totalFrames > 0 ? `${progress.frame.toLocaleString('ko-KR')} / ${progress.totalFrames.toLocaleString('ko-KR')} 프레임` : null}
-                {progress && progress.eta !== null ? ` · ${formatRemaining(progress.eta)}` : null}
+                {progress && progress.totalFrames > 0 ? copy.frameProgress(progress.frame.toLocaleString(locale), progress.totalFrames.toLocaleString(locale)) : null}
+                {progress && progress.eta !== null ? ` · ${formatRemaining(progress.eta, language)}` : null}
               </span>
             </div>
-            <Progress label="내보내기 진행률" value={fraction} />
+            <Progress label={copy.progressLabel} value={fraction} />
           </div>
           {warningNotices}
-          <Notice tone="warning">
-            {tabWasHidden
-              ? '탭이 가려진 동안에는 렌더링이 멈춰요. 끝날 때까지 이 탭을 화면에 띄워 두세요.'
-              : '끝날 때까지 이 탭을 화면에 띄워 두세요. 다른 탭으로 가거나 창을 내리면 렌더링이 멈춰요.'}
-          </Notice>
+          <Notice tone="warning">{tabWasHidden ? copy.tabWasHidden : copy.keepTabOnScreen}</Notice>
         </div>
       ) : run.status === 'done' ? (
         <div className="export-run">
@@ -257,12 +250,16 @@ export function ExportDialog({ job, onClose }: { job: ExportJob; onClose: () => 
           <p className="export-run__meta">
             {run.file.name} · {formatBytes(run.file.size)}
           </p>
-          {target ? <Notice tone="success">고른 위치에 저장했어요.</Notice> : null}
+          {target ? <Notice tone="success">{copy.savedToPickedLocation}</Notice> : null}
           {warningNotices}
-          {shareFailed ? <Notice tone="warning">공유하지 못했어요. {target ? '저장한 파일을 직접 보내 주세요.' : '파일로 저장한 뒤 보내 주세요.'}</Notice> : null}
+          {shareFailed ? (
+            <Notice tone="warning">
+              {copy.shareFailed} {target ? copy.sendSavedFile : copy.saveThenSend}
+            </Notice>
+          ) : null}
         </div>
       ) : (
-        <Notice tone="danger">{run.message}</Notice>
+        <Notice tone="danger">{localizedMessage(run.error, exportFailedFallback, language)}</Notice>
       )}
     </Dialog>
   );

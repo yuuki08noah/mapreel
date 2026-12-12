@@ -4,9 +4,6 @@ import { getFilm, saveFilm } from '../../storage/db';
 import { routeHref } from '../router';
 import { decodeFilmLink, encodeFilmLink, encodeFilmLinkUncompressed } from './filmLink';
 
-/** Shown wherever a link is offered: what the link leaves behind. */
-export const LINK_OMITS_MEDIA = '사진·음악 제외';
-
 const IMPORTED_LINKS_KEY = 'mapreel:importedLinks';
 const REMEMBERED_LINKS = 20;
 

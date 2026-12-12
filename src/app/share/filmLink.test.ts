@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, newFilm } from '../../core/defaults';
+import { DEFAULT_SETTINGS, newFilm, untitledFilmName } from '../../core/defaults';
 import type { Film, Leg, LngLat, Stop } from '../../core/types';
 import { decodeFilmLink, encodeFilmLink, encodeFilmLinkUncompressed, FilmLinkError } from './filmLink';
 
@@ -125,7 +125,7 @@ describe('film link', () => {
 
     const film = await decodeFilmLink(payload);
 
-    expect(film).toMatchObject({ name: '새 여행', autoName: true });
+    expect(film).toMatchObject({ name: untitledFilmName(), autoName: true });
     expect(film.settings).toEqual({ ...DEFAULT_SETTINGS, lineWidth: 12, fps: 60 });
     expect(film.legs[0]).toMatchObject({ mode: 'drive', vehicle: 'car', status: 'pending', geometry: [] });
   });

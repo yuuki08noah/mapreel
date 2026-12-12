@@ -1,8 +1,10 @@
 import { memo, useImperativeHandle, useMemo, useRef, type Ref } from 'react';
 import type { Timeline } from '../../core/timeline';
+import { useMessages } from '../../i18n';
 import { routeSearchLabel, useEditor } from '../store';
 import { Icon, IconButton, Spinner } from '../ui';
 import { formatClock } from './labels';
+import { editorMessages } from './messages';
 
 export interface TransportHandle {
   /** Moves the playhead without a React render; called from the animation loop. */
@@ -20,6 +22,7 @@ interface TransportProps {
 }
 
 export const Transport = memo(function Transport({ ref, timeline, playing, previewing, onToggle, onSeek, onStop }: TransportProps) {
+  const t = useMessages(editorMessages);
   const routeSearch = useEditor((state) => routeSearchLabel(state.film));
   const waitingToPlay = useEditor((state) => state.waitingToPlay);
   const duration = timeline?.duration ?? 0;
@@ -72,7 +75,7 @@ export const Transport = memo(function Transport({ ref, timeline, playing, previ
           type="button"
           className="transport__wait"
           aria-pressed={waitingToPlay}
-          title={waitingToPlay ? '길을 다 찾으면 바로 재생해요. 다시 누르면 취소 (Space)' : '누르면 길을 다 찾는 대로 재생해요 (Space)'}
+          title={waitingToPlay ? t.waitingToPlay : t.waitToPlay}
           disabled={disabled}
           onClick={onToggle}
         >
@@ -81,7 +84,7 @@ export const Transport = memo(function Transport({ ref, timeline, playing, previ
           {routeSearch}
         </button>
       ) : (
-        <IconButton className="transport__play" label={playing ? '일시정지 (Space)' : '재생 (Space)'} icon={playing ? 'pause' : 'play'} disabled={disabled} onClick={onToggle} />
+        <IconButton className="transport__play" label={playing ? t.pause : t.play} icon={playing ? 'pause' : 'play'} disabled={disabled} onClick={onToggle} />
       )}
       <div className="transport__track" ref={trackRef} data-disabled={disabled || undefined}>
         <div className="transport__segments" aria-hidden="true">
@@ -92,7 +95,7 @@ export const Transport = memo(function Transport({ ref, timeline, playing, previ
           ref={inputRef}
           className="transport__range"
           type="range"
-          aria-label="재생 위치"
+          aria-label={t.playbackPosition}
           min={0}
           max={duration}
           step={0.01}
@@ -105,9 +108,9 @@ export const Transport = memo(function Transport({ ref, timeline, playing, previ
         <span ref={clockRef}>0:00</span>
         <span className="transport__total"> / {formatClock(duration)}</span>
       </span>
-      <button type="button" className="transport__exit" hidden={!previewing} onClick={onStop} title="편집으로 돌아가기 (Esc)">
+      <button type="button" className="transport__exit" hidden={!previewing} onClick={onStop} title={t.backToEditing}>
         <Icon name="stop" size={14} />
-        편집
+        {t.edit}
       </button>
     </div>
   );

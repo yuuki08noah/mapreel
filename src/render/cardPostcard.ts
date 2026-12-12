@@ -1,6 +1,7 @@
 // 'postcard' card design: a perforated stamp-like paper card holding a sketch of the whole route beside the text.
 // The card never changes while it is on screen, so it is painted once into a sprite and only composited per frame.
 import type { FilmSettings, Stop } from '../core/types';
+import { getLanguage, type Language } from '../i18n';
 import { createBuffer, type BufferCanvas, type Context2D } from './canvasBuffer';
 import { formatDateRange } from './dateRange';
 import { overlayFont } from './fonts';
@@ -57,6 +58,7 @@ interface PostcardSprite {
   dateTo: number;
   cardWidth: number;
   cardHeight: number;
+  language: Language;
   canvas: BufferCanvas;
 }
 
@@ -361,15 +363,16 @@ function spriteFor(cache: PostcardCache, o: OverlayContext, kind: CardKind, logo
   const title = recapTitle(o);
   const dateFrom = o.dateRange ? o.dateRange.from : -1;
   const dateTo = o.dateRange ? o.dateRange.to : -1;
+  const language = getLanguage();
   const cached = cache.sprite;
   if (cached && cached.kind === kind && cached.title === title && cached.subtitle === settings.subtitle && cached.stops === o.film.stops
     && cached.lineColor === settings.lineColor && cached.lineStyle === settings.lineStyle && cached.units === settings.units
     && cached.totalDistance === o.timeline.totalDistance && cached.dateFrom === dateFrom && cached.dateTo === dateTo
-    && cached.cardWidth === cardWidth && cached.cardHeight === cardHeight) return cached;
+    && cached.cardWidth === cardWidth && cached.cardHeight === cardHeight && cached.language === language) return cached;
   // One slot for both cards: the intro and the outro are never on screen together.
   cache.sprite = {
     kind, title, subtitle: settings.subtitle, stops: o.film.stops, lineColor: settings.lineColor, lineStyle: settings.lineStyle,
-    units: settings.units, totalDistance: o.timeline.totalDistance, dateFrom, dateTo, cardWidth, cardHeight,
+    units: settings.units, totalDistance: o.timeline.totalDistance, dateFrom, dateTo, cardWidth, cardHeight, language,
     canvas: paintSprite(o, kind, cardWidth, cardHeight),
   };
   return cache.sprite;

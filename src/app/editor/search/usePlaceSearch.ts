@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useLanguage } from '../../../i18n';
 import { isGazetteerReady, preloadGazetteer, searchLocalPlaces } from '../../../services/gazetteer';
 import { mergePlaces, searchPlaces, type Place } from '../../../services/geocode';
 import { useEditor } from '../../store';
 import { isRelatedQuery, remoteQueryFor } from './placeText';
-import { readRecentPlaces, storeRecentPlaces, withRecentPlace } from './recentPlaces';
+import { readRecentPlaces, recentPlaceIn, storeRecentPlaces, withRecentPlace } from './recentPlaces';
 
 const REMOTE_DEBOUNCE_MS = 200;
 /** One syllable is usually the start of a longer name: it is asked for only when the typing stops there (괌, 빈). */
@@ -40,7 +41,7 @@ export interface PlaceSearchModel {
   /** Enter was pressed before any result for the text arrived; the first one to arrive is added. */
   waitingToAdd: boolean;
   /** Why there is nothing to pick, once that is known. */
-  message: string | null;
+  message: 'searchFailed' | 'noMatches' | null;
   recents: Place[];
   clearRecents(): void;
   /** The stop added last, for a short confirmation; null again after a moment. */
@@ -56,17 +57,20 @@ export interface PlaceSearchModel {
 }
 
 export function usePlaceSearch(): PlaceSearchModel {
+  const language = useLanguage();
   const [text, setText] = useState('');
   const [remote, setRemote] = useState(NO_REMOTE);
   const [gazetteerReady, setGazetteerReady] = useState(isGazetteerReady);
   const [awaitedQuery, setAwaitedQuery] = useState<string | null>(null);
   const [recents, setRecents] = useState(readRecentPlaces);
+  // Stored in whatever language they were picked in; shown, and stored again on the next add, in the current one.
+  const shownRecents = useMemo(() => recents.map((recent) => recentPlaceIn(recent, language)), [recents, language, gazetteerReady]);
   const [added, setAdded] = useState<AddedStop | null>(null);
   const [sessionStopIds, setSessionStopIds] = useState<string[]>([]);
 
   const remoteQuery = remoteQueryFor(text);
   // Synchronous on purpose: these are on screen in the same frame as the keystroke, also in the middle of an IME composition.
-  const local = useMemo(() => (text.trim() === '' ? NO_PLACES : searchLocalPlaces(text)), [text, gazetteerReady]);
+  const local = useMemo(() => (text.trim() === '' ? NO_PLACES : searchLocalPlaces(text, undefined, language)), [text, gazetteerReady, language]);
   const remotePlaces = remoteQuery !== null && isRelatedQuery(remote.query, remoteQuery) ? remote.places : NO_PLACES;
   const results = useMemo(() => mergePlaces(local, remotePlaces, RESULT_LIMIT), [local, remotePlaces]);
   const answered = remote.query === remoteQuery;
@@ -96,7 +100,7 @@ export function usePlaceSearch(): PlaceSearchModel {
     };
     const timer = window.setTimeout(
       () => {
-        searchPlaces(remoteQuery, { signal: controller.signal, onPartial: (places) => show(places, false) }).then(
+        searchPlaces(remoteQuery, { lang: language, signal: controller.signal, onPartial: (places) => show(places, false) }).then(
           (places) => show(places, true),
           (error: unknown) => {
             if (controller.signal.aborted) return;
@@ -111,7 +115,7 @@ export function usePlaceSearch(): PlaceSearchModel {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [remoteQuery]);
+  }, [remoteQuery, language]);
 
   const add = (place: Place) => {
     useEditor.getState().addPlace(place);
@@ -122,7 +126,7 @@ export function usePlaceSearch(): PlaceSearchModel {
     setAwaitedQuery(null);
     setAdded({ stopId: stop.id, name: stop.name });
     setSessionStopIds((ids) => [...ids, stop.id]);
-    const nextRecents = withRecentPlace(recents, place);
+    const nextRecents = withRecentPlace(shownRecents, place);
     setRecents(nextRecents);
     storeRecentPlaces(nextRecents);
   };
@@ -145,10 +149,8 @@ export function usePlaceSearch(): PlaceSearchModel {
     return () => window.clearTimeout(timer);
   }, [added]);
 
-  let message: string | null = null;
-  if (remoteQuery !== null && !searching && results.length === 0) {
-    message = remote.failed ? '검색하지 못했어요. 연결 상태를 확인해 주세요.' : '찾는 장소가 없어요. 다른 이름으로 검색해 보세요.';
-  }
+  let message: PlaceSearchModel['message'] = null;
+  if (remoteQuery !== null && !searching && results.length === 0) message = remote.failed ? 'searchFailed' : 'noMatches';
 
   return {
     text,
@@ -157,7 +159,7 @@ export function usePlaceSearch(): PlaceSearchModel {
     searching,
     waitingToAdd: awaitedQuery !== null,
     message,
-    recents,
+    recents: shownRecents,
     clearRecents() {
       setRecents(NO_PLACES);
       storeRecentPlaces(NO_PLACES);

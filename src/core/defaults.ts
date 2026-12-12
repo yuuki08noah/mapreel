@@ -1,9 +1,11 @@
+import { getLanguage, messagesFor, type Language } from '../i18n';
+import { FILM_MESSAGES } from './messages';
 import type { FilmSettings, TravelMode, Vehicle, Film } from './types';
 
 export const DEFAULT_SETTINGS: FilmSettings = {
   title: '',
   subtitle: '',
-  style: 'classic',
+  style: 'dark',
   projection: 'globe',
   terrain3d: false,
   tiltShift: false,
@@ -25,7 +27,7 @@ export const DEFAULT_SETTINGS: FilmSettings = {
   font: 'Inter',
   audioId: null,
   audioVolume: 0.8,
-  labelLanguage: 'ko',
+  labelLanguage: 'en',
   logoId: null,
   logoCorner: 'top-right',
   logoSize: 0.12,
@@ -36,6 +38,7 @@ export const DEFAULT_SETTINGS: FilmSettings = {
 export const DEFAULT_VEHICLE: Record<TravelMode, Vehicle> = {
   flight: 'plane',
   drive: 'car',
+  bus: 'bus',
   bike: 'bike',
   walk: 'walker',
   train: 'train',
@@ -58,20 +61,23 @@ export function normalizeFilm(film: Film): Film {
 export const uid = (): string => crypto.randomUUID();
 
 /** Name of a film that has no stops to be named after yet. */
-export const UNTITLED_FILM_NAME = '새 여행';
+export function untitledFilmName(language: Language = getLanguage()): string {
+  return messagesFor(FILM_MESSAGES, language).untitled;
+}
 
-/** Without a name the film is named after its route until the user renames it. */
+/** Without a name the film is named after its route until the user renames it. Map labels start in the UI language. */
 export function newFilm(name?: string): Film {
   const now = Date.now();
+  const language = getLanguage();
   return {
     id: uid(),
-    name: name ?? UNTITLED_FILM_NAME,
+    name: name ?? untitledFilmName(language),
     autoName: name === undefined,
     createdAt: now,
     updatedAt: now,
     stops: [],
     legs: [],
-    settings: { ...DEFAULT_SETTINGS },
+    settings: { ...DEFAULT_SETTINGS, labelLanguage: language },
     pinned: false,
     archived: false,
   };

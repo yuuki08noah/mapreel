@@ -1,12 +1,15 @@
 // OWNER: editor-core agent (implements). Other UI code only imports `useEditor` and the types below.
 import { create } from 'zustand';
-import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, normalizeFilm, uid, UNTITLED_FILM_NAME } from '../core/defaults';
+import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, newFilm, normalizeFilm, uid, untitledFilmName } from '../core/defaults';
 import type { Film, FilmSettings, Leg, LegStatus, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
+import { LANGUAGES, getLanguage, messagesFor, type Language } from '../i18n';
 import type { Place } from '../services/geocode';
 import type { ImportedStop } from '../services/importers';
-import { directPath, routeLeg } from '../services/routing';
+import { flightArcPath } from '../services/geometry';
+import { directPath, ROUTE_VERSION, routeLeg } from '../services/routing';
 import { deletePhotos, getFilm, getPhoto, saveFilm, savePhotos } from '../storage/db';
 import { distanceKm, followsGreatCircle, samePath } from './geo';
+import { inBothLanguages, storeMessages, type LegNotice, type LocalizedText } from './messages';
 import { forgetLastFilm, rememberLastFilm } from './safety/lastFilm';
 
 export type Tab = 'route' | 'style' | 'timing' | 'titles' | 'export';
@@ -30,10 +33,10 @@ export interface EditorState {
   previewing: boolean;
   canUndo: boolean;
   canRedo: boolean;
-  /** Last user-facing error (routing/import), cleared by `dismissError`. */
-  error: string | null;
+  /** Last user-facing error (routing/import), cleared by `dismissError`. Kept in both languages; shown in the current one. */
+  error: LocalizedText | null;
   /** Why a leg's route is approximate or missing, by leg id. Derived from the legs, never stored on its own. */
-  legNotices: Record<string, string>;
+  legNotices: Record<string, LegNotice>;
   /** Id of the leg whose route is being drawn by hand on the stage, or null. Session-only. */
   drawingLegId: string | null;
   /** Whether the open film's latest edit has reached browser storage. `error`: the write failed and is retried. */
@@ -42,7 +45,7 @@ export interface EditorState {
   lastSavedAt: number | null;
 
   openFilm(id: string): Promise<void>;
-  /** Without a name the film is named after its route ("서울 → 부산") until `rename`. */
+  /** Without a name the film is named after its route ("Seoul → Busan") until `rename`. */
   createFilm(name?: string): Promise<string>;
   closeFilm(): void;
   /** Ends automatic naming. */
@@ -101,12 +104,8 @@ const ROUTE_CACHE_LIMIT = 256;
 // Past the 60 s a routing provider rests after a timeout or refusal; any sooner and the retry falls back without asking.
 const STRAIGHT_LEG_RETRY_DELAY_MS = 65_000;
 
-const FALLBACK_NOTICE = '길을 찾지 못해 직선으로 이었어요';
-const ROUTE_FAILED_NOTICE = '경로를 불러오지 못했어요';
-const SAVE_FAILED_NOTICE = '변경 내용을 저장하지 못했어요';
-
 const NO_PHOTOS: Record<string, PhotoRecord> = {};
-const NO_NOTICES: Record<string, string> = {};
+const NO_NOTICES: Record<string, LegNotice> = {};
 
 const CLOSED_SESSION = {
   film: null,
@@ -270,7 +269,7 @@ function reportSave(filmId: string, saveStatus: SaveStatus): void {
   const state = useEditor.getState();
   if (state.film?.id !== filmId) return;
   if (saveStatus === 'saved') useEditor.setState({ saveStatus, lastSavedAt: Date.now() });
-  else if (saveStatus === 'error') useEditor.setState({ saveStatus, error: SAVE_FAILED_NOTICE });
+  else if (saveStatus === 'error') useEditor.setState({ saveStatus, error: inBothLanguages(storeMessages, (messages) => messages.saveFailed) });
   else if (state.saveStatus !== saveStatus) useEditor.setState({ saveStatus });
 }
 
@@ -385,9 +384,10 @@ function rememberRoute(key: string, geometry: LngLat[]): void {
 
 function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
   const mode = guessMode(distanceKm(from.lngLat, to.lngLat));
-  const geometry =
-    providedGeometry && providedGeometry.length >= 2 ? providedGeometry : routeCache.get(routeKey(mode, from.lngLat, to.lngLat));
-  return {
+  const provided = providedGeometry && providedGeometry.length >= 2 ? providedGeometry : null;
+  const cached = provided ? undefined : routeCache.get(routeKey(mode, from.lngLat, to.lngLat));
+  const geometry = provided ?? cached;
+  const leg: Leg = {
     id: uid(),
     from: from.id,
     to: to.id,
@@ -399,18 +399,21 @@ function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
     zoom: null,
     camera: 'auto',
   };
+  if (cached) leg.routeVersion = ROUTE_VERSION;
+  return leg;
 }
 
 function awaitingRoute(leg: Leg): Leg {
   const pending: Leg = { ...leg, geometry: [], status: 'pending' };
   delete pending.fallback;
+  delete pending.routeVersion;
   return pending;
 }
 
 /** Drops a leg's route (and a hand drawing) so it is requested again, or served from the session cache. */
 function unrouted(leg: Leg, from: Stop, to: Stop): Leg {
   const cached = routeCache.get(routeKey(leg.mode, from.lngLat, to.lngLat));
-  const next: Leg = cached ? { ...leg, geometry: cached, status: 'ok' } : { ...leg, geometry: [], status: 'pending' };
+  const next: Leg = cached ? { ...leg, geometry: cached, status: 'ok', routeVersion: ROUTE_VERSION } : awaitingRoute(leg);
   delete next.drawn;
   delete next.fallback;
   return next;
@@ -421,12 +424,12 @@ function isStraightStandIn(leg: Leg): boolean {
   return !leg.drawn && (leg.fallback === true || leg.status === 'error');
 }
 
-/** "길 찾는 중 2/4" while any leg still waits for its route, otherwise null. Playback and export wait until then. */
-export function routeSearchLabel(film: Film | null): string | null {
+/** "Finding routes 2/4" while any leg still waits for its route, otherwise null. Playback and export wait until then. */
+export function routeSearchLabel(film: Film | null, language: Language = getLanguage()): string | null {
   if (!film) return null;
   let pending = 0;
   for (const leg of film.legs) if (leg.status === 'pending') pending++;
-  return pending === 0 ? null : `길 찾는 중 ${film.legs.length - pending}/${film.legs.length}`;
+  return pending === 0 ? null : messagesFor(storeMessages, language).findingRoutes(film.legs.length - pending, film.legs.length);
 }
 
 /** How many legs are drawn as a straight line because no route was found for them. */
@@ -464,11 +467,11 @@ function rebuildLegs(stops: Stop[], previousLegs: Leg[]): Leg[] {
   return changed ? legs : previousLegs;
 }
 
-function noticesFor(film: Film, previous: Record<string, string>): Record<string, string> {
-  let next: Record<string, string> | null = null;
+function noticesFor(film: Film, previous: Record<string, LegNotice>): Record<string, LegNotice> {
+  let next: Record<string, LegNotice> | null = null;
   let count = 0;
   for (const leg of film.legs) {
-    const notice = leg.status === 'error' ? ROUTE_FAILED_NOTICE : leg.fallback ? FALLBACK_NOTICE : null;
+    const notice: LegNotice | null = leg.status === 'error' ? 'routeFailed' : leg.fallback ? 'straightFallback' : null;
     if (!notice) continue;
     (next ??= {})[leg.id] = notice;
     count++;
@@ -573,6 +576,7 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
     let routed = routedLegs.get(leg);
     if (!routed) {
       routed = { ...leg, geometry, status };
+      if (outcome !== 'error') routed.routeVersion = ROUTE_VERSION;
       if (outcome === 'fallback') routed.fallback = true;
       routedLegs.set(leg, routed);
     }
@@ -588,7 +592,7 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
     const film = apply(state.film);
     if (film !== state.film) {
       const next: Partial<EditorState> = { film, legNotices: noticesFor(film, state.legNotices) };
-      if (outcome === 'error') next.error = ROUTE_FAILED_NOTICE;
+      if (outcome === 'error') next.error = inBothLanguages(storeMessages, (messages) => messages.routeFailed);
       useEditor.setState(next);
       syncPlayback();
       scheduleSave();
@@ -620,35 +624,46 @@ function retryStraightLegsLater(): void {
   }, STRAIGHT_LEG_RETRY_DELAY_MS);
 }
 
-/** Films made before automatic naming kept this name unless the user renamed them. */
-const LEGACY_DEFAULT_NAME = '새 영상';
+/** Names a film kept, unless the user renamed it, from before films were named after their route. */
+const LEGACY_DEFAULT_NAMES = new Set(LANGUAGES.flatMap(({ value }) => [untitledFilmName(value), storeMessages[value].legacyUntitled]));
 
-/** "서울 → 부산", "서울 → 도쿄 외 3곳". A trip that ends where it began is named after its last stop before the return. */
-export function routeName(stops: readonly Pick<Stop, 'name'>[]): string {
+/** "Seoul → Busan", "Seoul → Tokyo + 3 more", in `language`. A trip that ends where it began is named after its last stop before the return. */
+export function routeName(stops: readonly Pick<Stop, 'name'>[], language: Language = getLanguage()): string {
   let count = stops.length;
-  if (count === 0) return UNTITLED_FILM_NAME;
+  if (count === 0) return untitledFilmName(language);
   const origin = stops[0].name;
   if (count > 2 && stops[count - 1].name === origin) count--;
   if (count === 1) return origin;
-  const destination = stops[count - 1].name;
-  return count === 2 ? `${origin} → ${destination}` : `${origin} → ${destination} 외 ${count - 2}곳`;
+  return messagesFor(storeMessages, language).routeName(origin, stops[count - 1].name, count - 2);
 }
 
 /** The film under its route name while its name is still automatic; returns `film` itself when nothing changes.
- *  A film from before automatic naming counts when it kept the default name. */
+ *  A film from before automatic naming counts when it kept the default name. A name made in the other interface language
+ *  stays until the stops next change, so switching languages renames nothing by itself. */
 export function withAutoName(film: Film): Film {
-  if (!(film.autoName ?? film.name === LEGACY_DEFAULT_NAME)) return film;
-  const name = routeName(film.stops);
-  return film.autoName && film.name === name ? film : { ...film, name, autoName: true };
+  if (!(film.autoName ?? LEGACY_DEFAULT_NAMES.has(film.name))) return film;
+  if (film.autoName && LANGUAGES.some(({ value }) => film.name === routeName(film.stops, value))) return film;
+  return { ...film, name: routeName(film.stops), autoName: true };
 }
 
-/** A leg as the current build makes it: straight stand-ins are routed again, and a flight still on the great circle older builds drew
- *  gets the current arc. A flight path that leaves the great circle is a track imported from a file and stays. */
+/** A leg as the current build makes it: straight stand-ins are routed again, and so is what older builds routed differently —
+ *  boats on the great circle, trains by road, flights on an arc through closed airspace (redrawn here, no routing needed).
+ *  A path none of those builds made, a track imported from a file, stays. */
 function repairedLeg(leg: Leg, from: Stop, to: Stop): Leg {
   if (isStraightStandIn(leg)) return unrouted(leg, from, to);
-  if (leg.mode !== 'flight' || leg.drawn || leg.status !== 'ok') return leg;
-  const arc = directPath(from.lngLat, to.lngLat, 'flight');
-  return samePath(leg.geometry, arc) || !followsGreatCircle(leg.geometry, from.lngLat, to.lngLat) ? leg : { ...leg, geometry: arc };
+  if (leg.drawn || leg.status !== 'ok' || (leg.routeVersion ?? 0) >= ROUTE_VERSION) return leg;
+  switch (leg.mode) {
+    case 'sea':
+      return followsGreatCircle(leg.geometry, from.lngLat, to.lngLat) ? unrouted(leg, from, to) : leg;
+    case 'train':
+      return unrouted(leg, from, to);
+    case 'flight': {
+      const generated = followsGreatCircle(leg.geometry, from.lngLat, to.lngLat) || samePath(leg.geometry, flightArcPath(from.lngLat, to.lngLat));
+      return generated ? { ...leg, geometry: directPath(from.lngLat, to.lngLat, 'flight'), routeVersion: ROUTE_VERSION } : leg;
+    }
+    default:
+      return leg;
+  }
 }
 
 /** Brings a stored film up to the current model: missing settings, leg/stop consistency, straight legs retried, flight arcs, automatic name. */
@@ -684,7 +699,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     if (token !== sessionToken) return;
     if (!stored) {
       forgetLastFilm(id);
-      set({ error: '영상을 찾을 수 없어요' });
+      set({ error: inBothLanguages(storeMessages, (messages) => messages.videoNotFound) });
       return;
     }
     const film = repairFilm(takeNewerDraft(stored) ?? stored);

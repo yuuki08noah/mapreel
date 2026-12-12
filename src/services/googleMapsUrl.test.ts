@@ -102,12 +102,12 @@ describe('parseGoogleMapsUrl', () => {
   });
 
   it('asks for the full address when given a short link', async () => {
-    await expect(parseGoogleMapsUrl('https://maps.app.goo.gl/AbCdEf123456')).rejects.toThrow(/주소창/);
-    await expect(parseGoogleMapsUrl('https://goo.gl/maps/xyz')).rejects.toThrow(/주소창/);
+    await expect(parseGoogleMapsUrl('https://maps.app.goo.gl/AbCdEf123456')).rejects.toThrow(/address bar/);
+    await expect(parseGoogleMapsUrl('https://goo.gl/maps/xyz')).rejects.toMatchObject({ messages: { ko: expect.stringMatching(/주소창/) } });
   });
 
   it('rejects links that are not Google Maps or carry no place', async () => {
-    await expect(parseGoogleMapsUrl('https://map.naver.com/p/search/%EC%84%9C%EC%9A%B8%EC%97%AD')).rejects.toThrow(/Google/);
-    await expect(parseGoogleMapsUrl('https://www.google.com/maps')).rejects.toThrow(/장소/);
+    await expect(parseGoogleMapsUrl('https://map.naver.com/p/search/%EC%84%9C%EC%9A%B8%EC%97%AD')).rejects.toThrow(/Google Maps link/);
+    await expect(parseGoogleMapsUrl('https://www.google.com/maps')).rejects.toThrow(/find a place/);
   });
 });

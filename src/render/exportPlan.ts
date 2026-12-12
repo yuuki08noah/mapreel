@@ -1,4 +1,5 @@
 // Pure export arithmetic (no WebCodecs, no mediabunny) so the editor can estimate without loading the encoder.
+import type { Language } from '../i18n';
 
 export const AUDIO_SAMPLE_RATE = 48000;
 export const AUDIO_CHANNELS = 2;
@@ -25,8 +26,8 @@ export interface ExportStoragePlan {
   mode: 'disk' | 'memory';
   /** False when the export is too large to attempt here. */
   allowed: boolean;
-  /** Korean line to show with the estimate; null when there is nothing to say. */
-  warning: string | null;
+  /** Line to show with the estimate, in both languages so it follows a language switch; null when there is nothing to say. */
+  warning: Record<Language, string> | null;
 }
 
 function formatSize(bytes: number): string {
@@ -39,12 +40,24 @@ export function planExportStorage(estimatedBytes: number, canStreamToDisk: boole
   if (estimatedBytes <= limit * COMFORTABLE_SHARE) return { mode: 'memory', allowed: true, warning: null };
   if (canStreamToDisk) return { mode: 'disk', allowed: true, warning: null };
   if (estimatedBytes <= limit) {
-    return { mode: 'memory', allowed: true, warning: '영상이 커서 메모리가 모자랄 수 있어요. 다른 탭과 앱을 닫고 내보내 주세요.' };
+    return {
+      mode: 'memory',
+      allowed: true,
+      warning: {
+        en: 'This video is large and may run out of memory. Close other tabs and apps before exporting.',
+        ko: '영상이 커서 메모리가 모자랄 수 있어요. 다른 탭과 앱을 닫고 내보내 주세요.',
+      },
+    };
   }
+  const size = formatSize(estimatedBytes);
+  const maximum = formatSize(limit);
   return {
     mode: 'memory',
     allowed: false,
-    warning: `영상이 너무 커요(약 ${formatSize(estimatedBytes)}). 이 브라우저에서는 ${formatSize(limit)}까지 만들 수 있어요. 해상도나 프레임 수를 낮춰 주세요.`,
+    warning: {
+      en: `This video is too large (about ${size}). This browser can make videos up to ${maximum}. Lower the resolution or frame rate.`,
+      ko: `영상이 너무 커요(약 ${size}). 이 브라우저에서는 ${maximum}까지 만들 수 있어요. 해상도나 프레임 수를 낮춰 주세요.`,
+    },
   };
 }
 

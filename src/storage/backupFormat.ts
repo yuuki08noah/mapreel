@@ -3,6 +3,8 @@
 // media blob back to back in the order the manifest lists them.
 import { normalizeFilm, uid } from '../core/defaults';
 import type { AudioRecord, Film, PhotoRecord } from '../core/types';
+import { LocalizedError } from '../i18n';
+import { backupFileErrors } from './messages';
 
 export interface FilmBackup {
   film: Film;
@@ -10,16 +12,14 @@ export interface FilmBackup {
   audio: AudioRecord | null;
 }
 
-/** A backup file that cannot be used; `message` is ready to show to the user. */
-export class BackupFileError extends Error {}
+/** A backup file that cannot be used; its message is ready to show to the user. */
+export class BackupFileError extends LocalizedError {}
 
 const MAGIC = 'MAPREEL\n';
 const FORMAT_VERSION = 1;
 const PREAMBLE_BYTES = MAGIC.length + 4;
 
-const NOT_A_BACKUP = 'Mapreel 영상 파일이 아니에요';
-const DAMAGED = '파일이 손상돼서 읽을 수 없어요';
-const TOO_NEW = '더 새로운 Mapreel에서 만든 파일이에요. 페이지를 새로고침한 뒤 다시 시도해 주세요';
+const { notABackup: NOT_A_BACKUP, damaged: DAMAGED, tooNew: TOO_NEW } = backupFileErrors;
 
 interface BlobEntry {
   type: string;

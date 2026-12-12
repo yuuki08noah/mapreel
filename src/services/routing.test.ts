@@ -1,9 +1,14 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LngLat } from '../core/types';
+import { greatCirclePath } from './geometry';
 import type { routeLeg as RouteLeg } from './routing';
 
 const fetchMock = vi.fn<typeof fetch>();
+const routeRailMock = vi.hoisted(() => vi.fn<(from: LngLat, to: LngLat, signal?: AbortSignal) => Promise<LngLat[] | null>>());
 let routeLeg: typeof RouteLeg;
+
+vi.mock('./railroute', () => ({ routeRail: routeRailMock }));
 
 const routeResponse = (coordinates: LngLat[]): Response =>
   new Response(JSON.stringify({ code: 'Ok', routes: [{ geometry: { type: 'LineString', coordinates } }] }));
@@ -11,11 +16,18 @@ const routeResponse = (coordinates: LngLat[]): Response =>
 const valhallaResponse = (): Response =>
   new Response(JSON.stringify({ trip: { status: 0, legs: [{ shape: '_izlhA~rlgdF_{geC~ywl@_kwzCn`{nI' }] } }));
 
+/** The land map sea routes are checked against, as the browser fetches it. */
+const countriesAtlas = readFileSync('node_modules/world-atlas/countries-50m.json', 'utf8');
+const BUSAN: LngLat = [129.0081, 35.097];
+const JEJU: LngLat = [126.5219, 33.5101];
+
 beforeEach(async () => {
   vi.resetModules();
   vi.useFakeTimers();
   fetchMock.mockReset();
   vi.stubGlobal('fetch', fetchMock);
+  routeRailMock.mockReset();
+  routeRailMock.mockResolvedValue(null);
   // Static imports would share cached routes and circuit state between independent scenarios.
   ({ routeLeg } = await import('./routing'));
 });
@@ -195,8 +207,8 @@ describe('routeLeg', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('draws flights, sea legs and plain lines without asking the network', async () => {
-    for (const mode of ['flight', 'sea', 'line'] as const) {
+  it('draws flights and plain lines without asking the network', async () => {
+    for (const mode of ['flight', 'line'] as const) {
       const { geometry, fallback } = await routeLeg([126.45, 37.46], [2.55, 49.01], mode);
       expect(fallback).toBe(false);
       expect(geometry.length).toBeGreaterThan(2);
@@ -204,7 +216,25 @@ describe('routeLeg', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('approximates a train by road only below 1500 km', async () => {
+  it('routes a bus on the car services, like a drive', async () => {
+    fetchMock.mockResolvedValue(routeResponse([[126.98, 37.57], [127.5, 36.6], [129.04, 35.12]]));
+    const { geometry, fallback } = await routeLeg([126.98, 37.57], [129.04, 35.12], 'bus');
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/routed-car/');
+    expect(fallback).toBe(false);
+    expect(geometry).toEqual([[126.98, 37.57], [127.5, 36.6], [129.04, 35.12]]);
+  });
+
+  it('follows the railway when there is one, without asking the road services', async () => {
+    const from: LngLat = [126.97, 37.55];
+    const to: LngLat = [129.04, 35.11];
+    const railway: LngLat[] = [from, [127.43, 36.33], to];
+    routeRailMock.mockResolvedValue(railway);
+    expect(await routeLeg(from, to, 'train')).toEqual({ geometry: railway, fallback: false });
+    expect(routeRailMock).toHaveBeenCalledWith(from, to, undefined);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('approximates a train without a railway by road only below 1500 km', async () => {
     fetchMock.mockImplementation(async () => routeResponse([[2.37, 48.84], [4.86, 45.76]]));
     const short = await routeLeg([2.37, 48.84], [4.86, 45.76], 'train');
     expect(String(fetchMock.mock.calls[0][0])).toContain('/routed-car/');
@@ -213,6 +243,33 @@ describe('routeLeg', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(long.fallback).toBe(false);
     expect(long.geometry[long.geometry.length - 1]).toEqual([131.89, 43.12]);
+    expect(routeRailMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('draws a train with neither railway nor road as a straight stand-in', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'));
+    const { geometry, fallback } = await routeLeg([2.37, 48.84], [4.86, 45.76], 'train');
+    expect(fallback).toBe(true);
+    expect(geometry[0]).toEqual([2.37, 48.84]);
+    expect(geometry[geometry.length - 1]).toEqual([4.86, 45.76]);
+  });
+
+  it('sails a boat along the sea lanes instead of the great circle, fetching the land map once', async () => {
+    fetchMock.mockImplementation(async () => new Response(countriesAtlas));
+    const { geometry, fallback } = await routeLeg(BUSAN, JEJU, 'sea');
+    expect(fallback).toBe(false);
+    expect(geometry[0]).toEqual(BUSAN);
+    expect(geometry[geometry.length - 1]).toEqual(JEJU);
+    expect(geometry).not.toEqual(greatCirclePath(BUSAN, JEJU));
+    await routeLeg(JEJU, BUSAN, 'sea');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('crosses on the great circle as a stand-in when the sea lanes cannot be loaded, and loads them for the next leg', async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await routeLeg(BUSAN, JEJU, 'sea')).toEqual({ geometry: greatCirclePath(BUSAN, JEJU), fallback: true });
+    fetchMock.mockImplementation(async () => new Response(countriesAtlas));
+    expect((await routeLeg(BUSAN, JEJU, 'sea')).fallback).toBe(false);
   });
 
   it('simplifies a very long route and keeps the endpoints', async () => {

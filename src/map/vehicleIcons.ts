@@ -26,6 +26,8 @@ const LAMP = '#ffd166';
 const WICKER = '#c98a4b';
 const ROTOR_DISC = 'rgba(255, 255, 255, 0.24)';
 const OUTLINE_WIDTH = 3.2;
+const LIGHT_OUTLINE = '#e7edf2';
+const LIGHT_OUTLINE_WIDTH = OUTLINE_WIDTH + 1.8;
 /** How far a part's sides are darkened towards the outline colour. */
 const WALL_SHADE = 0.24;
 
@@ -225,7 +227,14 @@ function eachSide(context: Context2D, part: Part, draw: (path: Path2D) => void):
 }
 
 /** The parts' silhouettes grown by the outline, all in the outline colour: stacked under the walls it outlines the solid. */
-function drawInk(context: Context2D, parts: readonly Part[]): void {
+function drawInk(context: Context2D, parts: readonly Part[], lightOutline = false): void {
+  if (lightOutline) {
+    context.save();
+    context.strokeStyle = LIGHT_OUTLINE;
+    context.lineWidth = LIGHT_OUTLINE_WIDTH;
+    for (const part of parts) eachSide(context, part, (path) => context.stroke(path));
+    context.restore();
+  }
   context.fillStyle = INK;
   for (const part of parts) {
     eachSide(context, part, (path) => {
@@ -243,6 +252,13 @@ function drawWalls(context: Context2D, parts: readonly Part[]): void {
 }
 
 function drawTops(context: Context2D, parts: readonly Part[]): void {
+  context.save();
+  context.strokeStyle = LIGHT_OUTLINE;
+  context.lineWidth = LIGHT_OUTLINE_WIDTH;
+  for (const part of parts) {
+    if (part.kind === 'body') eachSide(context, part, (path) => context.stroke(path));
+  }
+  context.restore();
   // Every outline first, then every fill: seams between touching parts end up covered.
   for (const part of parts) {
     if (part.kind === 'body') eachSide(context, part, (path) => context.stroke(path));
@@ -325,7 +341,7 @@ export function buildVehicleSprite(kind: DrawableVehicle, mapPixelRatio: number)
       const outlined = standing.filter((part) => part.kind === 'body');
       const foot = below;
       const starting = outlined.filter((part) => part.floor === foot && foot > 0);
-      if (outlined.length > 0) add(outline, foot, level, (context) => drawInk(context, outlined));
+      if (outlined.length > 0) add(outline, foot, level, (context) => drawInk(context, outlined, true));
       if (starting.length > 0) add(solid, foot, foot, (context) => drawInk(context, starting));
       add(solid, foot, level, (context) => drawWalls(context, standing));
     }

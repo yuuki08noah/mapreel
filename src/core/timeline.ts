@@ -134,6 +134,9 @@ function projectedFit(bounds: Bounds, viewport: Viewport): ProjectedView {
   };
 }
 
+/** Holds sit this many zoom levels closer than "next stop just in frame", so each place fills the screen. */
+const HOLD_ZOOM_BOOST = 1.3;
+
 function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bounds: Bounds, viewport: Viewport): CameraPlan {
   const holds = stops.map((stop, index): ProjectedView => {
     let nearestDistance = Infinity;
@@ -142,8 +145,8 @@ function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bo
     }
     const projectedDiameter = nearestDistance / (EARTH_CIRCUMFERENCE * Math.cos(stop[1] * Math.PI / 180));
     const automaticZoom = Number.isFinite(nearestDistance) && nearestDistance > 0
-      ? clamp(Math.log2(Math.min(viewport.width, viewport.height) * 0.8 / (512 * projectedDiameter)), 3, 13)
-      : 8;
+      ? clamp(Math.log2(Math.min(viewport.width, viewport.height) * 0.8 / (512 * projectedDiameter)) + HOLD_ZOOM_BOOST, 4, 14)
+      : 9;
     return { x: mercatorX(stop[0]), y: mercatorY(stop[1]), zoom: film.stops[index]!.zoom ?? automaticZoom };
   });
   let overview: ProjectedView;
@@ -252,19 +255,19 @@ export function buildTimeline(film: Film, viewport: Viewport): Timeline {
     segments.push(segment);
     duration = segment.end;
   };
-  append('intro', film.settings.intro && film.settings.title.trim() ? 2.5 : 0.8);
+  append('intro', film.settings.intro && film.settings.title.trim() ? 1.8 : 1.0);
   film.stops.forEach((stop, index) => {
-    append('hold', stop.pause ?? Math.min(4, 1.4 + stop.photoIds.length * 0.8), index);
+    append('hold', stop.pause ?? Math.min(3, 0.7 + stop.photoIds.length * 0.6), index);
     if (index < film.legs.length) {
       const leg = film.legs[index]!;
       // Timed by the distance between its stops, so a route arriving mid-playback leaves every segment where it was. A drawn path is its own choice.
       const meters = leg.drawn ? data.paths[index]!.length : distanceMeters(stop.lngLat, film.stops[index + 1]!.lngLat);
       const kilometres = meters / 1000;
-      const automaticDuration = 2 + 1.1 * Math.log10(1 + kilometres) + 0.016 * Math.sqrt(kilometres);
+      const automaticDuration = 1.4 + 0.75 * Math.log10(1 + kilometres) + 0.008 * Math.sqrt(kilometres);
       append('move', leg.duration ?? automaticDuration, index);
     }
   });
-  if (film.stops.length > 0) append('outro', film.settings.outro ? 4.5 : 0.6);
+  if (film.stops.length > 0) append('outro', film.settings.outro ? 3.2 : 0.4);
   const timeline = { duration, segments, legLengths: data.paths.map((path) => path.length), totalDistance: data.prefixDistances[data.paths.length]! };
   timelineData.set(timeline, data);
   return timeline;
@@ -319,7 +322,7 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     if (leg.camera === 'follow') {
       view.x = vehicleX;
       view.y = vehicleY;
-      const followZoom = leg.zoom ?? clamp(Math.min(start.zoom, end.zoom) + 1, 3, 13);
+      const followZoom = leg.zoom ?? clamp(Math.min(start.zoom, end.zoom) + 0.4, 4, 14);
       const entering = ease(clamp(progress / 0.2, 0, 1));
       const leaving = ease(clamp((progress - 0.8) / 0.2, 0, 1));
       view.zoom = mix(mix(start.zoom, followZoom, entering), end.zoom, leaving);

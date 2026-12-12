@@ -66,14 +66,18 @@ describe('importTrack', () => {
   });
 
   it('explains what is wrong with a file it cannot use', async () => {
-    await expect(importTrack(new File(['{ "type": "FeatureCollection", "features": [] }'], 'empty.geojson'))).rejects.toThrow('파일에 경로나 지점이 없습니다.');
+    await expect(importTrack(new File(['{ "type": "FeatureCollection", "features": [] }'], 'empty.geojson'))).rejects.toMatchObject({
+      messages: { en: 'This file has no route or points.', ko: '파일에 경로나 지점이 없습니다.' },
+    });
     await expect(importTrack(new File(['{ broken'], 'broken.geojson'))).rejects.toThrow(/GeoJSON/);
   });
 
   it('refuses a file too large to parse without reading it', async () => {
     const oversized = new File([new Uint8Array(25 * 1024 * 1024 + 1)], 'year.gpx');
     const readText = vi.spyOn(oversized, 'text');
-    await expect(importTrack(oversized)).rejects.toThrow('파일이 너무 큽니다. 25MB 이하인 파일을 사용하세요.');
+    await expect(importTrack(oversized)).rejects.toMatchObject({
+      messages: { en: 'This file is too large. Use a file of 25 MB or less.', ko: '파일이 너무 큽니다. 25MB 이하인 파일을 사용하세요.' },
+    });
     expect(readText).not.toHaveBeenCalled();
   });
 });

@@ -1,28 +1,31 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en" data-en="Mapreel | Turn your trips into animated map videos" data-ko="Mapreel | 여행 경로를 지도 애니메이션 영상으로">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Mapreel | 여행 경로를 지도 애니메이션 영상으로</title>
-    <meta name="description" content="여행 사진, 장소, GPX·KML 파일로 나만의 지도 애니메이션을 만드세요. 브라우저에서 무료로 편집하고 최대 4K 60fps MP4로 저장합니다. 워터마크 없이, 내 기기에서." />
+    <!-- Korean, when chosen here or in the app, is set before the first paint so the page never flashes English. -->
+    <script>try{localStorage["mapreel:language"]=="ko"&&(document.documentElement.lang="ko")}catch{}</script>
+    <title>Mapreel | Turn your trips into animated map videos</title>
+    <meta name="description" content="Make an animated map of your trip from photos, places, or GPX and KML files. Edit for free in your browser and export MP4 up to 4K at 60 fps. No watermark, and everything stays on your device." />
     <meta name="theme-color" content="#0a0e12" />
     <link rel="canonical" href="https://yuuki08noah.github.io/mapreel/" />
     <meta property="og:type" content="website" />
-    <meta property="og:locale" content="ko_KR" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="ko_KR" />
     <meta property="og:site_name" content="Mapreel" />
     <meta property="og:url" content="https://yuuki08noah.github.io/mapreel/" />
-    <meta property="og:title" content="Mapreel | 나의 여행을 한 편의 지도 영상으로" />
-    <meta property="og:description" content="장소를 잇고 사진과 음악을 더하세요. 무료로 만드는 지도 애니메이션, 최대 4K 60fps MP4 내보내기. 사진과 작업은 내 기기에 보관합니다." />
+    <meta property="og:title" content="Mapreel | Your trip as one map video" />
+    <meta property="og:description" content="Connect places, then add photos and music. Free animated travel maps with MP4 export up to 4K at 60 fps. Your photos and projects stay on your device." />
     <meta property="og:image" content="https://yuuki08noah.github.io/mapreel/og-image.png" />
     <meta property="og:image:type" content="image/png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="리스본, 이스탄불, 서울을 잇는 여행 경로가 그려진 지구본과 Mapreel 로고" />
+    <meta property="og:image:alt" content="A globe with a travel route linking Lisbon, Istanbul and Seoul, and the Mapreel logo" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Mapreel | 나의 여행을 한 편의 지도 영상으로" />
-    <meta name="twitter:description" content="장소를 잇고 사진과 음악을 더하세요. 무료로 만드는 지도 애니메이션, 최대 4K 60fps MP4 내보내기." />
+    <meta name="twitter:title" content="Mapreel | Your trip as one map video" />
+    <meta name="twitter:description" content="Connect places, then add photos and music. Free animated travel maps with MP4 export up to 4K at 60 fps." />
     <meta name="twitter:image" content="https://yuuki08noah.github.io/mapreel/og-image.png" />
-    <meta name="twitter:image:alt" content="리스본, 이스탄불, 서울을 잇는 여행 경로가 그려진 지구본과 Mapreel 로고" />
+    <meta name="twitter:image:alt" content="A globe with a travel route linking Lisbon, Istanbul and Seoul, and the Mapreel logo" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
@@ -30,7 +33,7 @@
     <link rel="stylesheet" href="./src/landing/landing.css" />
   </head>
   <body>
-    <a class="skip-link" href="#main">본문으로 건너뛰기</a>
+    <a class="skip-link" href="#main"><span data-lang="en">Skip to content</span><span data-lang="ko">본문으로 건너뛰기</span></a>
     <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
       <defs>
         <symbol id="icon-arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6" /></symbol>
@@ -51,31 +54,30 @@
     </svg>
 
     <header class="site-header page-width">
-      <a class="wordmark" href="./" aria-label="Mapreel 홈">
+      <a class="wordmark" href="./">
         <svg class="wordmark__mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 24V9l13 10L29 9v15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" /><circle cx="3" cy="9" r="2.5" fill="currentColor" /><circle cx="29" cy="9" r="2.5" fill="currentColor" /></svg>
         Mapreel
       </a>
-      <nav aria-label="주 메뉴">
-        <a class="header-link" href="./app/">영상 만들기 <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a>
+      <nav class="site-header__actions">
+        <div class="language-switch"><button type="button" lang="en" aria-pressed="true">EN</button><button type="button" lang="ko" aria-pressed="false">한국어</button></div>
+        <a class="header-link" href="./app/"><span data-lang="en">Make a video</span><span data-lang="ko">영상 만들기</span> <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a>
       </nav>
     </header>
 
     <main id="main">
       <section class="hero page-width" aria-labelledby="hero-title">
         <div class="hero__copy">
-          <h1 id="hero-title"><span>여행 경로를 </span><span>지도 애니메이션 </span><span>영상으로.</span></h1>
-          <p class="hero__description">다녀온 곳을 잇고, 그때의 장면을 담으세요.<br />내 여행을 한 편의 MP4로 만듭니다.</p>
+          <h1 id="hero-title"><span data-lang="en"><span>Turn your trips </span><span>into animated </span><span>map videos.</span></span><span data-lang="ko"><span>여행 경로를 </span><span>지도 애니메이션 </span><span>영상으로.</span></span></h1>
+          <p class="hero__description"><span data-lang="en">Connect the places you’ve been and add the moments.<br />Your whole trip, in one MP4.</span><span data-lang="ko">다녀온 곳을 잇고, 그때의 장면을 담으세요.<br />내 여행을 한 편의 MP4로 만듭니다.</span></p>
           <div class="hero__actions">
-            <a class="button" href="./app/">영상 만들기 <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a>
-            <a class="text-link" href="#how-it-works">만드는 방법 <svg class="icon" aria-hidden="true"><use href="#icon-down" /></svg></a>
+            <a class="button" href="./app/"><span data-lang="en" data-resume="Continue">Make a video</span><span data-lang="ko" data-resume="이어서 만들기">영상 만들기</span> <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a>
+            <a class="text-link" href="#how-it-works"><span data-lang="en">How it works</span><span data-lang="ko">만드는 방법</span> <svg class="icon" aria-hidden="true"><use href="#icon-down" /></svg></a>
           </div>
-          <p class="hero__note">무료 · 워터마크 없음 · 설치 없이</p>
+          <p class="hero__note"><span data-lang="en">Free · No watermark · Nothing to install</span><span data-lang="ko">무료 · 워터마크 없음 · 설치 없이</span></p>
         </div>
 
         <figure class="hero__visual">
-          <svg class="globe" viewBox="0 0 800 670" width="800" height="670" role="img" aria-labelledby="globe-title globe-description">
-            <title id="globe-title">여행 경로가 그려지는 지구본</title>
-            <desc id="globe-description">리스본, 이스탄불, 서울을 잇는 산호색 경로를 따라 작은 비행기가 움직입니다. 지도 애니메이션의 느낌을 보여주는 일러스트입니다.</desc>
+          <svg class="globe" viewBox="0 0 800 670" width="800" height="670" aria-hidden="true">
             <defs>
               <clipPath id="globe-clip"><circle cx="410" cy="335" r="294" /></clipPath>
               <linearGradient id="globe-shade" x1="0" y1="0" x2="1" y2="0.9"><stop class="globe__shade-clear" offset="0.35" /><stop class="globe__shade-dark" offset="1" /></linearGradient>
@@ -104,76 +106,84 @@
               <circle class="globe__stop-ring" cx="171" cy="348" r="12" /><circle class="globe__stop" cx="171" cy="348" r="5" />
               <circle class="globe__stop-ring" cx="399" cy="286" r="12" /><circle class="globe__stop" cx="399" cy="286" r="5" />
               <circle class="globe__stop-ring" cx="657" cy="299" r="12" /><circle class="globe__stop" cx="657" cy="299" r="5" />
-              <text class="globe__label" x="145" y="384" text-anchor="middle">Lisbon</text><text class="globe__label-sub" x="145" y="404" text-anchor="middle">리스본</text>
-              <text class="globe__label" x="399" y="324" text-anchor="middle">Istanbul</text><text class="globe__label-sub" x="399" y="344" text-anchor="middle">이스탄불</text>
+              <text class="globe__label" x="145" y="384" text-anchor="middle">Lisbon</text><text class="globe__label-sub" data-lang="en" x="145" y="404" text-anchor="middle">Lisboa</text><text class="globe__label-sub" data-lang="ko" x="145" y="404" text-anchor="middle">리스본</text>
+              <text class="globe__label" x="399" y="324" text-anchor="middle">Istanbul</text><text class="globe__label-sub" data-lang="en" x="399" y="344" text-anchor="middle">İstanbul</text><text class="globe__label-sub" data-lang="ko" x="399" y="344" text-anchor="middle">이스탄불</text>
               <text class="globe__label" x="687" y="337" text-anchor="middle">Seoul</text><text class="globe__label-sub" x="687" y="357" text-anchor="middle">서울</text>
             </g>
             <g class="globe__plane"><path d="M17 0 3-5-4-17-8-17-5-4-14-5-18-10-21-10-18 0-21 10-18 10-14 5-5 4-8 17-4 17 3 5Z" /></g>
             <g transform="translate(703 87)"><path class="globe__compass" d="M0 0v34m-17-17h34m-17-9-4 9 4 9 4-9Z" /><text class="globe__compass-label" x="0" y="-10" text-anchor="middle">N</text></g>
           </svg>
-          <figcaption class="hero__caption"><span>경로 예시</span><span>Lisbon / Istanbul / Seoul</span></figcaption>
+          <figcaption class="hero__caption">
+            <span><span data-lang="en">Example route</span><span data-lang="ko">경로 예시</span></span><span class="hero__caption-route">Lisbon / Istanbul / Seoul</span>
+            <span class="visually-hidden"><span data-lang="en">An illustration of a small plane flying along a coral route that links Lisbon, Istanbul and Seoul, to show how a map animation feels.</span><span data-lang="ko">리스본, 이스탄불, 서울을 잇는 산호색 경로를 따라 작은 비행기가 움직입니다. 지도 애니메이션의 느낌을 보여주는 일러스트입니다.</span></span>
+          </figcaption>
         </figure>
       </section>
 
-      <div class="intro-line page-width"><svg class="icon" aria-hidden="true"><use href="#icon-lock" /></svg><p>사진과 작업은 내 기기에 보관합니다.<br class="mobile-break" /> 브라우저 안에서 만들고 저장하세요.</p></div>
+      <div class="intro-line page-width"><svg class="icon" aria-hidden="true"><use href="#icon-lock" /></svg><p><span data-lang="en">Your photos and projects stay on your device.<br class="mobile-break" /> Make and save everything in your browser.</span><span data-lang="ko">사진과 작업은 내 기기에 보관합니다.<br class="mobile-break" /> 브라우저 안에서 만들고 저장하세요.</span></p></div>
 
       <section class="workflow page-width" id="how-it-works" aria-labelledby="workflow-title">
         <div class="workflow__intro">
-          <h2 class="section-heading" id="workflow-title">여행 기록에서<br />영상까지.</h2>
-          <p>기억나는 장소 하나부터 시작하세요.<br />이미 남겨 둔 여행 기록을 가져와도 됩니다.</p>
+          <h2 class="section-heading" id="workflow-title"><span data-lang="en">From travel notes<br />to video.</span><span data-lang="ko">여행 기록에서<br />영상까지.</span></h2>
+          <p><span data-lang="en">Start with one place you remember.<br />Or bring in the travel records you already have.</span><span data-lang="ko">기억나는 장소 하나부터 시작하세요.<br />이미 남겨 둔 여행 기록을 가져와도 됩니다.</span></p>
           <ul class="input-list">
-            <li><svg class="icon" aria-hidden="true"><use href="#icon-search" /></svg><div><strong>장소 검색</strong><p>도시나 장소를 찾아 경유지로 추가합니다.</p></div></li>
-            <li><svg class="icon" aria-hidden="true"><use href="#icon-photo" /></svg><div><strong>여행 사진</strong><p>사진에 담긴 GPS 위치가 여행 경로가 됩니다.</p></div></li>
-            <li><svg class="icon" aria-hidden="true"><use href="#icon-file" /></svg><div><strong>GPX·KML 파일</strong><p>기록해 둔 이동 경로를 그대로 가져옵니다.</p></div></li>
-            <li><svg class="icon" aria-hidden="true"><use href="#icon-link" /></svg><div><strong>Google Maps 링크</strong><p>지도 링크를 붙여 넣어 장소를 불러옵니다.</p></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#icon-search" /></svg><div data-lang="en"><strong>Search places</strong><p>Find a city or place and add it as a stop.</p></div><div data-lang="ko"><strong>장소 검색</strong><p>도시나 장소를 찾아 경유지로 추가합니다.</p></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#icon-photo" /></svg><div data-lang="en"><strong>Travel photos</strong><p>The GPS location in your photos becomes your route.</p></div><div data-lang="ko"><strong>여행 사진</strong><p>사진에 담긴 GPS 위치가 여행 경로가 됩니다.</p></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#icon-file" /></svg><div data-lang="en"><strong>GPX and KML files</strong><p>Bring in the tracks you recorded, just as they are.</p></div><div data-lang="ko"><strong>GPX·KML 파일</strong><p>기록해 둔 이동 경로를 그대로 가져옵니다.</p></div></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#icon-link" /></svg><div data-lang="en"><strong>Google Maps links</strong><p>Paste a map link to bring in its places.</p></div><div data-lang="ko"><strong>Google Maps 링크</strong><p>지도 링크를 붙여 넣어 장소를 불러옵니다.</p></div></li>
           </ul>
         </div>
         <div class="workflow__sequence">
-          <div class="workflow__stage"><h3>경로에 움직임을 더하세요</h3><p>구간마다 이동 수단을 고르면 경로가 그려지고, 카메라가 여행을 따라갑니다.</p>
-            <ul class="transport-list" aria-label="선택할 수 있는 이동 수단">
-              <li><svg class="icon" aria-hidden="true"><use href="#icon-plane" /></svg>비행기</li><li><svg class="icon" aria-hidden="true"><use href="#icon-car" /></svg>자동차</li><li><svg class="icon" aria-hidden="true"><use href="#icon-train" /></svg>기차</li><li><svg class="icon" aria-hidden="true"><use href="#icon-bike" /></svg>자전거</li><li><svg class="icon" aria-hidden="true"><use href="#icon-walk" /></svg>도보</li><li><svg class="icon" aria-hidden="true"><use href="#icon-boat" /></svg>배</li>
+          <div class="workflow__stage"><div data-lang="en"><h3>Set your route in motion</h3><p>Pick how you traveled each leg. The route draws itself and the camera follows your trip.</p></div><div data-lang="ko"><h3>경로에 움직임을 더하세요</h3><p>구간마다 이동 수단을 고르면 경로가 그려지고, 카메라가 여행을 따라갑니다.</p></div>
+            <ul class="transport-list">
+              <li><svg class="icon" aria-hidden="true"><use href="#icon-plane" /></svg><span data-lang="en">Plane</span><span data-lang="ko">비행기</span></li><li><svg class="icon" aria-hidden="true"><use href="#icon-car" /></svg><span data-lang="en">Car</span><span data-lang="ko">자동차</span></li><li><svg class="icon" aria-hidden="true"><use href="#icon-train" /></svg><span data-lang="en">Train</span><span data-lang="ko">기차</span></li><li><svg class="icon" aria-hidden="true"><use href="#icon-bike" /></svg><span data-lang="en">Bike</span><span data-lang="ko">자전거</span></li><li><svg class="icon" aria-hidden="true"><use href="#icon-walk" /></svg><span data-lang="en">Walk</span><span data-lang="ko">도보</span></li><li><svg class="icon" aria-hidden="true"><use href="#icon-boat" /></svg><span data-lang="en">Boat</span><span data-lang="ko">배</span></li>
             </ul>
           </div>
-          <div class="workflow__stage"><h3>그날의 장면을 담으세요</h3><p>타이틀과 자막, 도착지의 사진 카드를 더하세요. 이동 거리 카운터로 얼마나 멀리 왔는지도 남길 수 있습니다.</p></div>
-          <div class="workflow__stage"><h3>내 음악으로 마무리하세요</h3><p>가지고 있는 음악을 넣고 시작과 끝을 다듬으세요. 완성한 영상은 MP4로 저장합니다.</p></div>
+          <div class="workflow__stage"><div data-lang="en"><h3>Capture the moments</h3><p>Add titles, captions and photo cards for each stop. A distance counter shows how far you’ve come.</p></div><div data-lang="ko"><h3>그날의 장면을 담으세요</h3><p>타이틀과 자막, 도착지의 사진 카드를 더하세요. 이동 거리 카운터로 얼마나 멀리 왔는지도 남길 수 있습니다.</p></div></div>
+          <div class="workflow__stage"><div data-lang="en"><h3>Finish with your own music</h3><p>Add music you own and trim where it starts and ends. Save the finished video as an MP4.</p></div><div data-lang="ko"><h3>내 음악으로 마무리하세요</h3><p>가지고 있는 음악을 넣고 시작과 끝을 다듬으세요. 완성한 영상은 MP4로 저장합니다.</p></div></div>
         </div>
       </section>
 
       <section class="styles-section page-width" aria-labelledby="styles-title">
-        <div class="styles-section__intro"><h2 class="section-heading" id="styles-title">같은 경로,<br />다른 분위기.</h2><p>넓은 지구본부터 작은 모형 같은 풍경까지.<br />내 여행에 어울리는 지도를 고르세요.</p></div>
+        <div class="styles-section__intro"><h2 class="section-heading" id="styles-title"><span data-lang="en">Same route,<br />different mood.</span><span data-lang="ko">같은 경로,<br />다른 분위기.</span></h2><p><span data-lang="en">From a wide globe to a landscape that looks like a model.<br />Pick the map that suits your trip.</span><span data-lang="ko">넓은 지구본부터 작은 모형 같은 풍경까지.<br />내 여행에 어울리는 지도를 고르세요.</span></p></div>
         <div class="style-gallery">
-          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><defs><clipPath id="style-globe-clip"><circle cx="100" cy="80" r="66" /></clipPath></defs><circle class="style-preview__ocean" cx="100" cy="80" r="66" /><g clip-path="url(#style-globe-clip)"><path class="style-preview__land" d="m39 54 20-20 25 8 17-11 31 17 24-6 22 28-18 23-27-6-13 28-18-21-17 3-9-25-25-1Zm34 42 26 10 7 24-15 24-15-19Z" /><g class="style-preview__grid"><ellipse cx="100" cy="80" rx="29" ry="66" /><ellipse cx="100" cy="80" rx="66" ry="25" /><path d="M34 80h132" /></g><path class="style-preview__route" d="M53 87Q101 15 148 65" /></g><circle class="style-preview__point" cx="53" cy="87" r="3" /><circle class="style-preview__point" cx="148" cy="65" r="3" /></svg><figcaption>클래식 지구본</figcaption></figure>
-          <figure><svg class="style-preview style-preview--light" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="M0 0h130l-7 24-22 15 9 23-19 19-11 29-24 11-8 39H0Zm200 104-21-8-23 14-6 25-19 25h69Z" /><path class="style-preview__route" d="M40 121Q66 34 155 55" /><circle class="style-preview__point" cx="40" cy="121" r="3" /><circle class="style-preview__point" cx="155" cy="55" r="3" /></svg><figcaption>라이트</figcaption></figure>
-          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="M0 0h130l-7 24-22 15 9 23-19 19-11 29-24 11-8 39H0Zm200 104-21-8-23 14-6 25-19 25h69Z" /><g class="style-preview__grid"><path d="m0 41 120 83M0 83l86 58M41 0l159 109M0 145 125 0M33 160 158 0M76 160 200 15" /></g><path class="style-preview__route" d="M40 121Q66 34 155 55" /><circle class="style-preview__point" cx="40" cy="121" r="3" /><circle class="style-preview__point" cx="155" cy="55" r="3" /></svg><figcaption>다크</figcaption></figure>
-          <figure><svg class="style-preview style-preview--satellite" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="m0 25 24 8 12 21 29 9 24 31 30 7 17 31 35 13 29-1v16H0ZM77 0l14 30 27 12 19 25 21 1 13 25 29 9V0Z" /><g class="style-preview__contour"><path d="m0 42 34 20 16 21 33 19 19 25 39 13m-21-140 11 26 31 16 13 24 25 6M0 62l29 17 12 18 32 16 17 23 26 24" /></g><path class="style-preview__route" d="M40 121Q66 34 155 55" /><circle class="style-preview__point" cx="40" cy="121" r="3" /><circle class="style-preview__point" cx="155" cy="55" r="3" /></svg><figcaption>위성</figcaption></figure>
-          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__terrain" d="m-20 135 69-90 24 31 35-58 53 80 24-34 39 70Z" /><path class="style-preview__terrain-front" d="m0 160 49-115-1 72 25-41 4 57 31-115-9 102 62-22-9 62Z" /><path class="style-preview__contour" d="m-6 142 55-74 24 33 35-58 53 80 24-35 22 42m-202 20 44-58 24 32 35-57 53 80" /><path class="style-preview__route" d="M32 136Q72 124 103 93T169 105" /><circle class="style-preview__point" cx="32" cy="136" r="3" /><circle class="style-preview__point" cx="169" cy="105" r="3" /></svg><figcaption>3D 지형</figcaption></figure>
-          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="m0 73 104-40 96 40-96 61Z" /><g class="style-preview__grid"><path d="m20 80 97-38m-77 48 97-40m-76 51 96-43m-77 55 98-46M22 65l102 57M44 56l101 54M65 48l101 50" /></g><path class="style-preview__tilt" d="m67 74 12-6 9 5v17l-12 6-9-5Zm30-9 13-6 10 5v23l-13 7-10-6Zm30 22 12-6 9 5v14l-12 7-9-5Z" /><path class="style-preview__route" d="M34 89q38 28 66 6t64-16" /><circle class="style-preview__point" cx="34" cy="89" r="3" /><circle class="style-preview__point" cx="164" cy="79" r="3" /></svg><figcaption>미니어처 틸트시프트</figcaption></figure>
+          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><defs><clipPath id="style-globe-clip"><circle cx="100" cy="80" r="66" /></clipPath></defs><circle class="style-preview__ocean" cx="100" cy="80" r="66" /><g clip-path="url(#style-globe-clip)"><path class="style-preview__land" d="m39 54 20-20 25 8 17-11 31 17 24-6 22 28-18 23-27-6-13 28-18-21-17 3-9-25-25-1Zm34 42 26 10 7 24-15 24-15-19Z" /><g class="style-preview__grid"><ellipse cx="100" cy="80" rx="29" ry="66" /><ellipse cx="100" cy="80" rx="66" ry="25" /><path d="M34 80h132" /></g><path class="style-preview__route" d="M53 87Q101 15 148 65" /></g><circle class="style-preview__point" cx="53" cy="87" r="3" /><circle class="style-preview__point" cx="148" cy="65" r="3" /></svg><figcaption><span data-lang="en">Classic globe</span><span data-lang="ko">클래식 지구본</span></figcaption></figure>
+          <figure><svg class="style-preview style-preview--light" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="M0 0h130l-7 24-22 15 9 23-19 19-11 29-24 11-8 39H0Zm200 104-21-8-23 14-6 25-19 25h69Z" /><path class="style-preview__route" d="M40 121Q66 34 155 55" /><circle class="style-preview__point" cx="40" cy="121" r="3" /><circle class="style-preview__point" cx="155" cy="55" r="3" /></svg><figcaption><span data-lang="en">Light</span><span data-lang="ko">라이트</span></figcaption></figure>
+          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="M0 0h130l-7 24-22 15 9 23-19 19-11 29-24 11-8 39H0Zm200 104-21-8-23 14-6 25-19 25h69Z" /><g class="style-preview__grid"><path d="m0 41 120 83M0 83l86 58M41 0l159 109M0 145 125 0M33 160 158 0M76 160 200 15" /></g><path class="style-preview__route" d="M40 121Q66 34 155 55" /><circle class="style-preview__point" cx="40" cy="121" r="3" /><circle class="style-preview__point" cx="155" cy="55" r="3" /></svg><figcaption><span data-lang="en">Dark</span><span data-lang="ko">다크</span></figcaption></figure>
+          <figure><svg class="style-preview style-preview--satellite" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="m0 25 24 8 12 21 29 9 24 31 30 7 17 31 35 13 29-1v16H0ZM77 0l14 30 27 12 19 25 21 1 13 25 29 9V0Z" /><g class="style-preview__contour"><path d="m0 42 34 20 16 21 33 19 19 25 39 13m-21-140 11 26 31 16 13 24 25 6M0 62l29 17 12 18 32 16 17 23 26 24" /></g><path class="style-preview__route" d="M40 121Q66 34 155 55" /><circle class="style-preview__point" cx="40" cy="121" r="3" /><circle class="style-preview__point" cx="155" cy="55" r="3" /></svg><figcaption><span data-lang="en">Satellite</span><span data-lang="ko">위성</span></figcaption></figure>
+          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__terrain" d="m-20 135 69-90 24 31 35-58 53 80 24-34 39 70Z" /><path class="style-preview__terrain-front" d="m0 160 49-115-1 72 25-41 4 57 31-115-9 102 62-22-9 62Z" /><path class="style-preview__contour" d="m-6 142 55-74 24 33 35-58 53 80 24-35 22 42m-202 20 44-58 24 32 35-57 53 80" /><path class="style-preview__route" d="M32 136Q72 124 103 93T169 105" /><circle class="style-preview__point" cx="32" cy="136" r="3" /><circle class="style-preview__point" cx="169" cy="105" r="3" /></svg><figcaption><span data-lang="en">3D terrain</span><span data-lang="ko">3D 지형</span></figcaption></figure>
+          <figure><svg class="style-preview" viewBox="0 0 200 160" aria-hidden="true"><path class="style-preview__land" d="m0 73 104-40 96 40-96 61Z" /><g class="style-preview__grid"><path d="m20 80 97-38m-77 48 97-40m-76 51 96-43m-77 55 98-46M22 65l102 57M44 56l101 54M65 48l101 50" /></g><path class="style-preview__tilt" d="m67 74 12-6 9 5v17l-12 6-9-5Zm30-9 13-6 10 5v23l-13 7-10-6Zm30 22 12-6 9 5v14l-12 7-9-5Z" /><path class="style-preview__route" d="M34 89q38 28 66 6t64-16" /><circle class="style-preview__point" cx="34" cy="89" r="3" /><circle class="style-preview__point" cx="164" cy="79" r="3" /></svg><figcaption><span data-lang="en">Miniature tilt-shift</span><span data-lang="ko">미니어처 틸트시프트</span></figcaption></figure>
         </div>
-        <p class="styles-section__note">스타일의 차이를 보여주는 일러스트입니다. 실제 지도는 편집기에서 확인하세요.</p>
+        <p class="styles-section__note"><span data-lang="en">Illustrations of how the styles differ. See the real maps in the editor.</span><span data-lang="ko">스타일의 차이를 보여주는 일러스트입니다. 실제 지도는 편집기에서 확인하세요.</span></p>
       </section>
 
       <section class="export-section page-width" aria-labelledby="export-title">
-        <div class="export-section__copy"><h2 class="section-heading" id="export-title">끝까지 내 영상으로.</h2><p>사진도 음악도 내가 고른 그대로.<br />워터마크 없이 저장해서 간직하고 공유하세요.</p></div>
-        <dl class="export-specs"><div><dt>최대 해상도</dt><dd>4K</dd></div><div><dt>최대 프레임 속도</dt><dd>60 fps</dd></div><div><dt>영상 파일</dt><dd>MP4</dd></div><div><dt>배경 음악</dt><dd class="export-specs__korean">내 음악 파일</dd></div></dl>
-        <p class="export-section__support">MP4 내보내기는 최신 Chrome·Edge를 권장합니다. 가능한 해상도와 속도는 기기 성능에 따라 달라집니다.</p>
+        <div class="export-section__copy"><h2 class="section-heading" id="export-title"><span data-lang="en">Yours, start to finish.</span><span data-lang="ko">끝까지 내 영상으로.</span></h2><p><span data-lang="en">Your photos and your music, just as you picked them.<br />Save it without a watermark, then keep it and share it.</span><span data-lang="ko">사진도 음악도 내가 고른 그대로.<br />워터마크 없이 저장해서 간직하고 공유하세요.</span></p></div>
+        <dl class="export-specs"><div><dt><span data-lang="en">Max resolution</span><span data-lang="ko">최대 해상도</span></dt><dd>4K</dd></div><div><dt><span data-lang="en">Max frame rate</span><span data-lang="ko">최대 프레임 속도</span></dt><dd>60 fps</dd></div><div><dt><span data-lang="en">Video file</span><span data-lang="ko">영상 파일</span></dt><dd>MP4</dd></div><div><dt><span data-lang="en">Background music</span><span data-lang="ko">배경 음악</span></dt><dd class="export-specs__text"><span data-lang="en">Your own files</span><span data-lang="ko">내 음악 파일</span></dd></div></dl>
+        <p class="export-section__support"><span data-lang="en">For MP4 export, use the latest Chrome or Edge. The resolution and speed you get depend on your device.</span><span data-lang="ko">MP4 내보내기는 최신 Chrome·Edge를 권장합니다. 가능한 해상도와 속도는 기기 성능에 따라 달라집니다.</span></p>
       </section>
 
       <section class="faq page-width" aria-labelledby="faq-title">
-        <h2 class="section-heading" id="faq-title">시작 전에<br />궁금한 것들.</h2>
+        <h2 class="section-heading" id="faq-title"><span data-lang="en">Before you<br />get started.</span><span data-lang="ko">시작 전에<br />궁금한 것들.</span></h2>
         <div class="faq__items">
-          <details><summary>정말 무료인가요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>네. Mapreel은 개인용 무료 도구입니다. 영상을 만들고 MP4로 저장할 때 워터마크를 넣지 않습니다.</p></details>
-          <details><summary>사진은 어디에 저장되나요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>편집과 영상 생성은 브라우저에서 처리합니다. 사진과 음악, 작업 데이터는 이 기기의 브라우저 저장소인 IndexedDB에 보관합니다. 장소 검색과 지도 표시에 필요한 정보는 외부 지도 서비스로 요청합니다. 브라우저 데이터를 지우면 저장된 작업도 삭제될 수 있으니 완성한 영상은 파일로 보관하세요.</p></details>
-          <details><summary>GPS 없는 사진도 되나요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>네. GPS 정보가 있는 사진은 위치를 읽어 경로에 추가합니다. 위치 정보가 없는 사진은 장소를 직접 지정해서 넣으면 됩니다.</p></details>
-          <details><summary>어떤 브라우저를 쓰나요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>최신 Chrome과 Edge 데스크톱에서 편집과 MP4 내보내기를 사용할 수 있습니다. Safari에서도 편집할 수 있으며, MP4 저장은 Chrome이나 Edge를 권장합니다.</p></details>
+          <details data-lang="en"><summary>Is it really free?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>Yes. Mapreel is a free tool for personal use. It never adds a watermark when you make a video and save it as an MP4.</p></details>
+          <details data-lang="ko"><summary>정말 무료인가요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>네. Mapreel은 개인용 무료 도구입니다. 영상을 만들고 MP4로 저장할 때 워터마크를 넣지 않습니다.</p></details>
+          <details data-lang="en"><summary>Where are my photos stored?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>Editing and rendering happen in your browser. Your photos, music and projects are kept in IndexedDB, this browser’s storage on your device. Place search and the map itself are requested from outside map services. Clearing your browser data can delete saved projects, so keep finished videos as files.</p></details>
+          <details data-lang="ko"><summary>사진은 어디에 저장되나요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>편집과 영상 생성은 브라우저에서 처리합니다. 사진과 음악, 작업 데이터는 이 기기의 브라우저 저장소인 IndexedDB에 보관합니다. 장소 검색과 지도 표시에 필요한 정보는 외부 지도 서비스로 요청합니다. 브라우저 데이터를 지우면 저장된 작업도 삭제될 수 있으니 완성한 영상은 파일로 보관하세요.</p></details>
+          <details data-lang="en"><summary>Can I use photos without GPS?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>Yes. Photos with GPS data are placed on the route from their location. For photos without one, pick the place yourself.</p></details>
+          <details data-lang="ko"><summary>GPS 없는 사진도 되나요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>네. GPS 정보가 있는 사진은 위치를 읽어 경로에 추가합니다. 위치 정보가 없는 사진은 장소를 직접 지정해서 넣으면 됩니다.</p></details>
+          <details data-lang="en"><summary>Which browsers can I use?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>Editing and MP4 export work in the latest Chrome and Edge on desktop. You can edit in Safari too, but use Chrome or Edge to save MP4s.</p></details>
+          <details data-lang="ko"><summary>어떤 브라우저를 쓰나요?<svg class="icon" aria-hidden="true"><use href="#icon-plus" /></svg></summary><p>최신 Chrome과 Edge 데스크톱에서 편집과 MP4 내보내기를 사용할 수 있습니다. Safari에서도 편집할 수 있으며, MP4 저장은 Chrome이나 Edge를 권장합니다.</p></details>
         </div>
       </section>
     </main>
 
     <footer class="site-footer page-width">
-      <div class="site-footer__closing"><p>다음 여행 말고,<br />다녀온 여행부터.</p><a class="button" href="./app/">영상 만들기 <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a></div>
-      <div class="site-footer__meta"><a class="wordmark" href="./" aria-label="Mapreel 홈">Mapreel</a><p>나의 여행을 위한 작은 도구.</p></div>
+      <div class="site-footer__closing"><p><span data-lang="en">Not the next trip.<br />The one you’ve already taken.</span><span data-lang="ko">다음 여행 말고,<br />다녀온 여행부터.</span></p><a class="button" href="./app/"><span data-lang="en">Make a video</span><span data-lang="ko">영상 만들기</span> <svg class="icon" aria-hidden="true"><use href="#icon-arrow" /></svg></a></div>
+      <div class="site-footer__meta"><a class="wordmark" href="./">Mapreel</a><p><span data-lang="en">A small tool for your travels.</span><span data-lang="ko">나의 여행을 위한 작은 도구.</span></p></div>
     </footer>
-    <!-- The editor remembers the film last worked on; the hero button then resumes it instead of starting over. -->
-    <script>try{var f=JSON.parse(localStorage.getItem("mapreel:lastFilm")),a=document.querySelector(".hero__actions .button"),n=f&&String(f.name);if(f&&f.id&&a){a.href="./app/#/f/"+encodeURIComponent(f.id);a.firstChild.textContent="이어서 만들기 · "+(n.length>10?n.slice(0,9)+"…":n)+" "}}catch(e){}</script>
+    <!-- The language buttons share the app's setting; <html data-en/data-ko> hold the page title in each language.
+         The editor remembers the film last worked on; the hero button then resumes it instead of starting over. -->
+    <script>let d=document,h=d.documentElement,b=d.querySelectorAll("header button"),g=v=>{h.lang=v;d.title=h.dataset[v];b.forEach(x=>x.ariaPressed=x.lang==v);try{localStorage["mapreel:language"]=v}catch{}};g(h.lang);b.forEach(x=>x.onclick=()=>g(x.lang));try{let f=JSON.parse(localStorage["mapreel:lastFilm"]),n=""+f.name;n=" · "+(n.length>10?n.slice(0,9)+"…":n);f.id&&d.querySelectorAll("[data-resume]").forEach(s=>{s.parentNode.href="./app/#/f/"+encodeURIComponent(f.id);s.textContent=s.dataset.resume+n})}catch{}</script>
   </body>
 </html>

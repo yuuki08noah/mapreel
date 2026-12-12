@@ -1,4 +1,5 @@
 import type { LngLat } from '../core/types';
+import { LocalizedError } from '../i18n';
 import { coordinateLabel } from './geometry';
 
 export interface LinkedPlace {
@@ -65,20 +66,26 @@ function nonEmptyTexts(values: Array<string | null | undefined>): string[] {
 }
 
 /** Extracts the places of a full Google Maps URL (directions, place page, search, coordinates, legacy query forms).
- *  Throws an Error with a Korean, user-facing message for short links, non-Google links and links without a place. */
+ *  Throws a LocalizedError for short links, non-Google links and links without a place. */
 export function parseGoogleMapsLink(link: string): LinkedPlace[] {
   const trimmed = link.trim();
   let url: URL;
   try {
     url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`);
   } catch {
-    throw new Error('링크를 읽을 수 없습니다. Google 지도 주소를 그대로 붙여넣으세요.');
+    throw new LocalizedError({
+      en: 'Couldn’t read this link. Paste the Google Maps address exactly as it is.',
+      ko: '링크를 읽을 수 없습니다. Google 지도 주소를 그대로 붙여넣으세요.',
+    });
   }
   const host = url.hostname.toLowerCase();
   if (SHORT_LINK_HOST.test(host)) {
-    throw new Error('단축 링크는 읽을 수 없습니다. 링크를 브라우저에서 연 다음 주소창의 전체 주소를 복사해 붙여넣으세요.');
+    throw new LocalizedError({
+      en: 'Short links can’t be read. Open the link in your browser, then copy the full address from the address bar and paste it here.',
+      ko: '단축 링크는 읽을 수 없습니다. 링크를 브라우저에서 연 다음 주소창의 전체 주소를 복사해 붙여넣으세요.',
+    });
   }
-  if (!GOOGLE_HOST.test(host)) throw new Error('Google 지도 링크가 아닙니다.');
+  if (!GOOGLE_HOST.test(host)) throw new LocalizedError({ en: 'This isn’t a Google Maps link.', ko: 'Google 지도 링크가 아닙니다.' });
 
   const segments = url.pathname.split('/');
   const query = url.searchParams;
@@ -126,5 +133,5 @@ export function parseGoogleMapsLink(link: string): LinkedPlace[] {
   if (centre?.lngLat) return [centre];
   if (viewportCentre) return [{ name: coordinateLabel(viewportCentre), lngLat: viewportCentre }];
 
-  throw new Error('링크에서 장소를 찾지 못했습니다.');
+  throw new LocalizedError({ en: 'Couldn’t find a place in this link.', ko: '링크에서 장소를 찾지 못했습니다.' });
 }

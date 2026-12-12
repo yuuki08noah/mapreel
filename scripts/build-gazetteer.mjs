@@ -270,7 +270,8 @@ for (const extra of EXTRA_PLACES) {
     latin: distinctLatin(extra.latin),
     lngLat: extra.lngLat,
     population: extra.population,
-    region: extra.region ?? '',
+    region: extra.region,
+    koreanRegion: extra.koreanRegion,
     capital: false,
     rankBonus: 0,
     code: '',
@@ -373,7 +374,7 @@ const countryIndex = new Map(usedCountries.map((country, index) => [country, ind
 const withRegion = places.map((place, index) => [place, index]).filter(([place]) => place.region);
 
 for (const place of places) {
-  if ([...place.korean, ...place.latin, place.region].some((name) => /[|\n]/.test(name))) throw new Error(`Separator inside a name of ${place.latin[0]}`);
+  if ([...place.korean, ...place.latin, place.region, place.koreanRegion ?? ''].some((name) => /[|\n]/.test(name))) throw new Error(`Separator inside a name of ${place.latin[0]}`);
   if (place.korean.length + place.latin.length === 0) throw new Error(`Place without a name at ${place.lngLat}`);
 }
 
@@ -390,6 +391,7 @@ const data = {
   importance: places.map((place) => tenths(place.importance)),
   regionPlaces: withRegion.map(([, index]) => index),
   regionNames: withRegion.map(([place]) => place.region),
+  koreanRegionNames: withRegion.map(([place]) => place.koreanRegion ?? ''),
 };
 
 const json = JSON.stringify(data);

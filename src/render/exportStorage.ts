@@ -1,5 +1,7 @@
 // Browser probes behind the pure storage plan: can this browser stream an export into a user-picked file?
+import { messagesFor } from '../i18n';
 import { planExportStorage, type ExportStoragePlan } from './exportPlan';
+import { EXPORT_FILE_MESSAGES } from './messages';
 
 interface SaveFilePickerOptions {
   suggestedName?: string;
@@ -35,7 +37,8 @@ export async function pickExportFile(suggestedName: string): Promise<FileSystemF
   const host = window as SaveFilePickerHost;
   if (typeof host.showSaveFilePicker !== 'function') return null;
   try {
-    return await host.showSaveFilePicker({ suggestedName, types: [{ description: 'MP4 영상', accept: { 'video/mp4': ['.mp4'] } }] });
+    const description = messagesFor(EXPORT_FILE_MESSAGES).mp4Description;
+    return await host.showSaveFilePicker({ suggestedName, types: [{ description, accept: { 'video/mp4': ['.mp4'] } }] });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') return null;
     throw error;

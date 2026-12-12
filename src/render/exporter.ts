@@ -2,6 +2,7 @@
 import { RESOLUTION_SIZE, canonicalViewport } from '../core/defaults';
 import { buildTimeline } from '../core/timeline';
 import type { Film } from '../core/types';
+import type { Language } from '../i18n';
 import { AUDIO_BITRATE, videoBitrate, type ExportStoragePlan } from './exportPlan';
 import { storagePlanFor } from './exportStorage';
 
@@ -19,8 +20,8 @@ export interface ExportProgress {
 /** Something that did not stop the export but changes what the user gets. */
 export interface ExportWarning {
   code: 'audio-missing' | 'audio-unsupported' | 'audio-undecodable' | 'logo-missing';
-  /** Korean, ready to show. */
-  message: string;
+  /** Ready to show, in both languages so it follows a language switch. */
+  message: Record<Language, string>;
 }
 
 export interface ExportOptions {
@@ -72,16 +73,28 @@ export function exportStorageMode(estimate: ExportEstimate): ExportStoragePlan {
 }
 
 /** True when this browser can encode H.264 via WebCodecs at the film's size. */
-export async function canExport(film: Film): Promise<{ ok: boolean; reason?: string }> {
+export async function canExport(film: Film): Promise<{ ok: boolean; reason?: Record<Language, string> }> {
   if (typeof VideoEncoder === 'undefined') {
-    return { ok: false, reason: '이 브라우저는 영상 내보내기를 지원하지 않습니다. 최신 Chrome 또는 Edge에서 열어 주세요.' };
+    return {
+      ok: false,
+      reason: {
+        en: 'This browser can’t export video. Open Mapreel in the latest Chrome or Edge.',
+        ko: '이 브라우저는 영상 내보내기를 지원하지 않습니다. 최신 Chrome 또는 Edge에서 열어 주세요.',
+      },
+    };
   }
   const { settings } = film;
   const { width, height } = RESOLUTION_SIZE(settings.resolution, settings.aspect);
   // Lazy on purpose: mediabunny stays out of the editor's startup bundle until export is actually considered.
   const { pickVideoEncoding } = await import('./encoding');
   if (await pickVideoEncoding(width, height, settings.fps)) return { ok: true };
-  return { ok: false, reason: `이 기기에서는 ${width}×${height} ${settings.fps}fps 영상을 인코딩할 수 없습니다. 해상도나 프레임 수를 낮춰 주세요.` };
+  return {
+    ok: false,
+    reason: {
+      en: `This device can’t encode ${width}×${height} video at ${settings.fps} fps. Lower the resolution or frame rate.`,
+      ko: `이 기기에서는 ${width}×${height} ${settings.fps}fps 영상을 인코딩할 수 없습니다. 해상도나 프레임 수를 낮춰 주세요.`,
+    },
+  };
 }
 
 export async function exportVideo(opts: ExportOptions): Promise<Blob> {

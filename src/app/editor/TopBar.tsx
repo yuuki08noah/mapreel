@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Aspect } from '../../core/types';
+import { LANGUAGES, intlLocale, setLanguage, useLanguage, useMessages } from '../../i18n';
+import { inBothLanguages } from '../messages';
 import { navigate } from '../router';
 import { SafetyBanner } from '../safety/SafetyBanner';
-import { LINK_OMITS_MEDIA, prepareFilmLink } from '../share/shareFilm';
+import { shareMessages } from '../share/messages';
+import { prepareFilmLink } from '../share/shareFilm';
 import { useFilmLinkShare } from '../share/useFilmLinkShare';
 import { Snackbar } from '../Snackbar';
 import { saveNow, useEditor } from '../store';
 import { Button, Icon, IconButton, Menu, Segmented, type MenuEntry } from '../ui';
 import { InlineText } from './InlineText';
+import { editorMessages } from './messages';
 import '../safety/safety.css';
 
 const ASPECT_OPTIONS: { value: Aspect; label: string }[] = [
@@ -17,8 +21,8 @@ const ASPECT_OPTIONS: { value: Aspect; label: string }[] = [
 ];
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-const UNDO_LABEL = `되돌리기 (${isMac ? '⌘Z' : 'Ctrl+Z'})`;
-const REDO_LABEL = `다시하기 (${isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z'})`;
+const UNDO_SHORTCUT = isMac ? '⌘Z' : 'Ctrl+Z';
+const REDO_SHORTCUT = isMac ? '⇧⌘Z' : 'Ctrl+Shift+Z';
 const NOTICE_VISIBLE_MS = 5000;
 const MORE_ICON_PATH = 'M12 4a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm0 6a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm0 6a2 2 0 1 1 0 4 2 2 0 0 1 0-4z';
 
@@ -31,28 +35,25 @@ function subscribeToNarrowBar(onChange: () => void): () => void {
   return () => narrowBar.removeEventListener('change', onChange);
 }
 
-const savedTimeFormat = new Intl.DateTimeFormat('ko', { timeStyle: 'short' });
-
 function SaveStatus() {
+  const language = useLanguage();
+  const t = editorMessages[language];
+  const savedTimeFormat = useMemo(() => new Intl.DateTimeFormat(intlLocale(language), { timeStyle: 'short' }), [language]);
   const status = useEditor((state) => state.saveStatus);
   const lastSavedAt = useEditor((state) => state.lastSavedAt);
   if (status === 'error') {
     return (
       <button type="button" className="save-status" data-status="error" onClick={() => void saveNow()}>
         <Icon name="warning" size={14} />
-        저장 안 됨 · 다시 시도
+        {t.notSavedRetry}
       </button>
     );
   }
   const saving = status === 'saving';
   return (
-    <span
-      className="save-status"
-      data-status={status}
-      title={saving || lastSavedAt === null ? '바꾼 내용은 이 브라우저에 바로 저장돼요' : `${savedTimeFormat.format(lastSavedAt)}에 저장했어요`}
-    >
+    <span className="save-status" data-status={status} title={saving || lastSavedAt === null ? t.savedRightAway : t.savedAt(savedTimeFormat.format(lastSavedAt))}>
       {saving ? <span className="spinner" aria-hidden="true" /> : <Icon name="check" size={14} />}
-      {saving ? '저장 중…' : '저장됨'}
+      {saving ? t.saving : t.saved}
     </span>
   );
 }
@@ -64,6 +65,9 @@ function prepareOpenFilmLink(): void {
 }
 
 export function TopBar() {
+  const language = useLanguage();
+  const t = editorMessages[language];
+  const linkOmitsMedia = useMessages(shareMessages).linkOmitsMedia;
   const name = useEditor((state) => state.film?.name ?? '');
   const aspect = useEditor((state) => state.film?.settings.aspect ?? '16:9');
   const hasStops = useEditor((state) => (state.film?.stops.length ?? 0) > 0);
@@ -94,7 +98,7 @@ export function TopBar() {
       return;
     }
     leaveUnsaved.current = true;
-    useEditor.setState({ error: '저장하지 못했어요. 한 번 더 누르면 그대로 나가요.' });
+    useEditor.setState({ error: inBothLanguages(editorMessages, (messages) => messages.leaveUnsaved) });
   };
 
   const copyLink = () => {
@@ -102,33 +106,37 @@ export function TopBar() {
     if (film) linkBackup.share(film);
   };
 
-  const menuItems: MenuEntry[] = [{ id: 'copy-link', label: '링크 복사', icon: 'link', hint: LINK_OMITS_MEDIA, disabled: !hasStops, onSelect: copyLink }];
+  const menuItems: MenuEntry[] = [{ id: 'copy-link', label: t.copyLink, icon: 'link', hint: linkOmitsMedia, disabled: !hasStops, onSelect: copyLink }];
   if (narrow) {
     menuItems.push('separator');
     for (const option of ASPECT_OPTIONS) {
-      menuItems.push({ id: option.value, label: `화면 비율 ${option.label}`, checked: option.value === aspect, onSelect: () => setSettings({ aspect: option.value }) });
+      menuItems.push({ id: option.value, label: t.aspectRatioOption(option.label), checked: option.value === aspect, onSelect: () => setSettings({ aspect: option.value }) });
     }
+  }
+  menuItems.push('separator');
+  for (const option of LANGUAGES) {
+    menuItems.push({ id: `language-${option.value}`, label: <span lang={option.value}>{option.label}</span>, checked: option.value === language, onSelect: () => setLanguage(option.value) });
   }
 
   return (
     <div className="topbar-area">
       <header className="topbar">
-        <IconButton label="뒤로" icon="back" onClick={leave} />
-        <InlineText className="topbar__name" value={name} label="영상 이름" onCommit={rename} />
+        <IconButton label={t.back} icon="back" onClick={leave} />
+        <InlineText className="topbar__name" value={name} label={t.videoName} onCommit={rename} />
         <SaveStatus />
         <div className="topbar__history">
-          <IconButton label={UNDO_LABEL} icon="undo" disabled={!canUndo} onClick={undo} />
-          <IconButton label={REDO_LABEL} icon="redo" disabled={!canRedo} onClick={redo} />
+          <IconButton label={t.undo(UNDO_SHORTCUT)} icon="undo" disabled={!canUndo} onClick={undo} />
+          <IconButton label={t.redo(REDO_SHORTCUT)} icon="redo" disabled={!canRedo} onClick={redo} />
         </div>
         <div className="topbar__aspect">
-          <Segmented label="화면 비율" value={aspect} options={ASPECT_OPTIONS} onChange={(value) => setSettings({ aspect: value })} />
+          <Segmented label={t.aspectRatio} value={aspect} options={ASPECT_OPTIONS} onChange={(value) => setSettings({ aspect: value })} />
         </div>
         <Menu
-          label="더 보기"
+          label={t.more}
           placement="bottom-end"
           items={menuItems}
           trigger={(triggerProps) => (
-            <button type="button" className="ui-icon-btn ui-icon-btn--md" aria-label="더 보기" {...triggerProps} onPointerDown={prepareOpenFilmLink} onFocus={prepareOpenFilmLink}>
+            <button type="button" className="ui-icon-btn ui-icon-btn--md" aria-label={t.more} {...triggerProps} onPointerDown={prepareOpenFilmLink} onFocus={prepareOpenFilmLink}>
               <svg className="ui-icon" width={16} height={16} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d={MORE_ICON_PATH} fill="currentColor" />
               </svg>
@@ -137,7 +145,7 @@ export function TopBar() {
         />
         <Button variant="primary" className="topbar__export" onClick={() => setTab('export')}>
           <Icon name="download" size={16} />
-          <span className="topbar__export-label">내보내기</span>
+          <span className="topbar__export-label">{t.export}</span>
         </Button>
       </header>
       <SafetyBanner place="editor" film={() => useEditor.getState().film} />

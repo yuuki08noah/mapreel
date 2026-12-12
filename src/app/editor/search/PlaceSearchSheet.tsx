@@ -1,8 +1,10 @@
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Stop } from '../../../core/types';
+import { useLanguage } from '../../../i18n';
 import { useEditor } from '../../store';
 import { Icon } from '../../ui';
 import { flagEmoji } from '../labels';
+import { searchMessages } from './messages';
 import { fitToVisualViewport } from './fitToVisualViewport';
 import { PlaceOptions } from './PlaceOptions';
 import { SUGGESTED_PLACES } from './suggestedPlaces';
@@ -21,6 +23,8 @@ function sheetIsOnTopOfHistory(): boolean {
 /** Phone layout: the field in the route panel is only a button; searching happens in a full-screen sheet that stays
  *  open while one stop after another is added. */
 export function PlaceSearchSheet() {
+  const language = useLanguage();
+  const t = searchMessages[language];
   const search = usePlaceSearch();
   const { inputRef, compositionHandlers, pick } = usePlacePick(search);
   const [open, setOpen] = useState(false);
@@ -84,12 +88,12 @@ export function PlaceSearchSheet() {
     <div className="search-box">
       <button type="button" className="search-field search-field--button" aria-haspopup="dialog" onClick={openSheet}>
         <Icon name="search" size={16} />
-        <span>도시, 공항, 명소 검색</span>
+        <span>{t.placeholder}</span>
       </button>
       <dialog
         ref={dialogRef}
         className="search-sheet"
-        aria-label="장소 검색"
+        aria-label={t.searchPlaces}
         onCancel={(event) => {
           event.preventDefault();
           closeSheet();
@@ -104,7 +108,7 @@ export function PlaceSearchSheet() {
             search.submit();
           }}
         >
-          <button type="button" className="search-sheet__bar-button" aria-label="검색 닫기" onClick={closeSheet}>
+          <button type="button" className="search-sheet__bar-button" aria-label={t.closeSearch} onClick={closeSheet}>
             <Icon name="back" size={20} />
           </button>
           <div className="search-field">
@@ -113,12 +117,12 @@ export function PlaceSearchSheet() {
               className="search-field__input"
               type="text"
               role="combobox"
-              aria-label="장소 검색"
+              aria-label={t.searchPlaces}
               aria-expanded={hasOptions}
               aria-controls={listId}
               aria-autocomplete="list"
               aria-activedescendant={hasOptions ? `${listId}-0` : undefined}
-              placeholder="도시, 공항, 명소 검색"
+              placeholder={t.placeholder}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"
@@ -133,7 +137,7 @@ export function PlaceSearchSheet() {
               <button
                 type="button"
                 className="search-field__clear"
-                aria-label="지우기"
+                aria-label={t.clear}
                 onPointerDown={keepFocus}
                 onMouseDown={keepFocus}
                 onClick={() => {
@@ -146,18 +150,18 @@ export function PlaceSearchSheet() {
             ) : null}
           </div>
           <button type="button" className="search-sheet__bar-button search-sheet__done" onClick={closeSheet}>
-            완료
+            {t.done}
           </button>
         </form>
 
         {stops.length > 0 ? (
-          <ul className="search-sheet__stops" aria-label="지금까지 넣은 장소" ref={stopChipsRef} onPointerDown={keepFocus} onMouseDown={keepFocus}>
+          <ul className="search-sheet__stops" aria-label={t.stopsSoFar} ref={stopChipsRef} onPointerDown={keepFocus} onMouseDown={keepFocus}>
             {stops.map((stop, index) => (
               <li key={stop.id} className="search-chip" data-added={stop.id === search.added?.stopId || undefined}>
                 <span className="search-chip__number">{index + 1}</span>
                 <span className="search-chip__name">{stop.name}</span>
                 {search.sessionStopIds.includes(stop.id) ? (
-                  <button type="button" className="search-chip__remove" aria-label={`${stop.name} 빼기`} onClick={() => useEditor.getState().removeStop(index)}>
+                  <button type="button" className="search-chip__remove" aria-label={t.removeStop(stop.name)} onClick={() => useEditor.getState().removeStop(index)}>
                     <Icon name="close" size={12} />
                   </button>
                 ) : null}
@@ -169,16 +173,16 @@ export function PlaceSearchSheet() {
         <div className="search-sheet__body" onPointerDown={keepFocus} onMouseDown={keepFocus}>
           {typed ? (
             <>
-              <PlaceOptions id={listId} label="검색 결과" places={search.results} activeIndex={0} onPick={pick} />
+              <PlaceOptions id={listId} label={t.results} places={search.results} activeIndex={0} onPick={pick} />
               {search.searching ? (
                 <p className="search-sheet__note" role="status">
                   <span className="spinner" aria-hidden="true" />
-                  {search.waitingToAdd ? '찾는 대로 바로 넣을게요' : search.results.length > 0 ? '더 찾는 중' : '찾는 중'}
+                  {search.waitingToAdd ? t.addWhenFound : search.results.length > 0 ? t.findingMore : t.finding}
                 </p>
               ) : null}
               {search.message ? (
                 <p className="search-sheet__note" role="status">
-                  {search.message}
+                  {t[search.message]}
                 </p>
               ) : null}
             </>
@@ -187,21 +191,21 @@ export function PlaceSearchSheet() {
               {search.recents.length > 0 ? (
                 <section>
                   <div className="search-sheet__heading">
-                    <h3>최근 검색</h3>
+                    <h3>{t.recent}</h3>
                     <button type="button" className="search-sheet__heading-action" onClick={search.clearRecents}>
-                      지우기
+                      {t.clear}
                     </button>
                   </div>
-                  <PlaceOptions id={listId} label="최근 검색" places={search.recents} activeIndex={-1} onPick={pick} />
+                  <PlaceOptions id={listId} label={t.recent} places={search.recents} activeIndex={-1} onPick={pick} />
                 </section>
               ) : null}
               <section>
                 <div className="search-sheet__heading">
-                  <h3>많이 찾는 곳</h3>
+                  <h3>{t.popular}</h3>
                 </div>
                 <div className="search-suggestions">
-                  {SUGGESTED_PLACES.map((place) => (
-                    <button key={place.name} type="button" className="search-suggestion" aria-label={`${place.name} 추가`} onClick={() => pick(place)}>
+                  {SUGGESTED_PLACES[language].map((place) => (
+                    <button key={place.name} type="button" className="search-suggestion" aria-label={t.addPlace(place.name, '')} onClick={() => pick(place)}>
                       <span aria-hidden="true">{flagEmoji(place.countryCode)}</span>
                       {place.name}
                     </button>
@@ -216,7 +220,7 @@ export function PlaceSearchSheet() {
           {added ? (
             <>
               <Icon name="check" size={16} />
-              <span>{added.name} 추가했어요</span>
+              <span>{t.added(added.name)}</span>
             </>
           ) : null}
         </p>

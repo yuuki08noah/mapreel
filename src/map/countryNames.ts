@@ -36,8 +36,9 @@ export class CountryNamer {
     };
   }
 
-  /** CLDR's short form wins where it is shorter (홍콩 over 홍콩(중국 특별행정구)), unless it is a bare abbreviation (US, UK). */
-  private nameIn(locale: string, alpha2: string): string | undefined {
+  /** The name in `locale` (an Intl locale such as `intlLocale()`); undefined when this runtime has none.
+   *  CLDR's short form wins where it is shorter (홍콩 over 홍콩(중국 특별행정구)), unless it is a bare abbreviation (US, UK). */
+  nameIn(locale: string, alpha2: string): string | undefined {
     const language = locale.split('-')[0];
     const override = NAME_OVERRIDES[language]?.[alpha2];
     if (override) return override;

@@ -1,5 +1,6 @@
 import { distanceMeters } from '../core/geo';
 import type { LngLat } from '../core/types';
+import type { Language } from '../i18n';
 import { localPlaceNameKeys } from './gazetteer';
 import { searchKey } from './gazetteer/normalize';
 import { coordinateLabel, wrapLongitude } from './geometry';
@@ -9,7 +10,7 @@ import { createRateLimitedQueue } from './rateLimit';
 
 export interface Place {
   name: string;
-  /** "Paris, Île-de-France, France" from a geocoding service; "파리 · 프랑스" from the bundled index. */
+  /** "Paris, Île-de-France, France" from a geocoding service; "Paris · France" or "파리 · 프랑스" from the bundled index. */
   label: string;
   lngLat: LngLat;
   countryCode?: string;
@@ -61,8 +62,9 @@ export interface SearchOptions {
   signal?: AbortSignal;
   /** Results near this point come first (Photon only). */
   near?: LngLat;
-  /** Language of the results. Leave unset while typing: a language Photon does not answer in turns the search into one queued Nominatim lookup. */
-  lang?: string;
+  /** Language of the result names; 'en' when unset. Photon has no Korean, so Korean names come from Nominatim and from
+   *  each place's own name where that is Korean. */
+  lang?: Language;
   /** A Korean query asks two services; called with the best results of the first to answer while the other is still out.
    *  The final list begins with exactly these places, so a list already on screen only grows. */
   onPartial?: (places: Place[]) => void;
@@ -81,8 +83,7 @@ const HANGUL = /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]/;
 const HANGUL_SYLLABLES = /[\uac00-\ud7a3]/g;
 /** Keys of a syllable still being composed ("경복ㄱ"): no service matches them, the words before them it does. */
 const UNFINISHED_JAMO = /[\u1100-\u11ff\u3130-\u318f]+/g;
-/** Photon's public index only answers in these (and in each place's own language, "default"). */
-const PHOTON_LANGUAGE = /^(?:en|de|fr)$/;
+/** Photon's public index only answers in en, de and fr, and in each place's own language ("default"). */
 const PHOTON_LOCAL_LANGUAGE = 'default';
 /** OSM tag values that say nothing about what the place is. */
 const VAGUE_KIND = /^(?:yes|administrative)$/;
@@ -275,8 +276,8 @@ async function searchNominatimLatestOnly(query: string, language: string, signal
 /** Photon finds Korean names by prefix but knows them only where they are the local name (경복궁, 제주);
  *  Nominatim knows the Korean names of places abroad (도쿄 타워) but needs whole words. Both are asked at once. */
 async function searchKorean(query: string, near: LngLat | null, opts: SearchOptions): Promise<Place[]> {
-  const photonLanguage = opts.lang ?? PHOTON_LOCAL_LANGUAGE;
-  const nominatimLanguage = opts.lang ?? 'ko';
+  const nominatimLanguage = opts.lang ?? 'en';
+  const photonLanguage = nominatimLanguage === 'ko' ? PHOTON_LOCAL_LANGUAGE : nominatimLanguage;
   const cacheKey = `korean|${photonLanguage}|${near ? near.join(',') : ''}|${query.toLowerCase()}`;
   const cached = searchCache.get(cacheKey);
   if (cached) return cached;
@@ -322,22 +323,18 @@ export async function searchPlaces(q: string, opts: SearchOptions = {}): Promise
   const korean = HANGUL.test(typed);
   const query = korean ? typed.replace(UNFINISHED_JAMO, ' ').trim().replace(/\s+/g, ' ') : typed;
   if (query === '') return [];
-
-  if (opts.lang !== undefined && !PHOTON_LANGUAGE.test(opts.lang)) {
-    const language = opts.lang;
-    return searchCache.get(nominatimCacheKey(query, language)) ?? runNominatimRequest(() => searchNominatim(query, language, opts.signal), opts.signal);
-  }
   // One decimal (~10 km) keeps the cache key stable while the map moves a little.
   const near: LngLat | null = opts.near ? [Math.round(wrapLongitude(opts.near[0]) * 10) / 10, Math.round(opts.near[1] * 10) / 10] : null;
-  return korean ? searchKorean(query, near, opts) : searchPhoton(query, opts.lang ?? 'en', near, opts.signal);
+  // Photon cannot answer in Korean: Latin text is looked up in English in either language.
+  return korean ? searchKorean(query, near, opts) : searchPhoton(query, 'en', near, opts.signal);
 }
 
 /** What is at this coordinate (Nominatim, city-level detail). The returned `lngLat` is the queried coordinate,
  *  not the centre of the named place. Resolves null when nothing is there (open sea); rejects on abort and network/HTTP failure. */
-export async function reverseGeocode(lngLat: LngLat, opts: { signal?: AbortSignal; lang?: string } = {}): Promise<Place | null> {
+export async function reverseGeocode(lngLat: LngLat, opts: { signal?: AbortSignal; lang?: Language } = {}): Promise<Place | null> {
   opts.signal?.throwIfAborted();
   const queried: LngLat = [wrapLongitude(lngLat[0]), lngLat[1]];
-  const language = opts.lang ?? 'ko';
+  const language = opts.lang ?? 'en';
   const cacheKey = `${language}|${queried[0].toFixed(4)},${queried[1].toFixed(4)}`;
   let found = reverseCache.get(cacheKey);
   if (found === undefined) {

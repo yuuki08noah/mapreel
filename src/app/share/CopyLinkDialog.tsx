@@ -1,5 +1,7 @@
 import { useState } from 'react';
+import { useMessages } from '../../i18n';
 import { Button, Dialog } from '../ui';
+import { shareMessages } from './messages';
 import { copyText } from './shareFilm';
 import './share.css';
 
@@ -13,6 +15,7 @@ interface CopyLinkDialogProps {
 
 /** Last resort where neither the share sheet nor the clipboard could be reached: the link itself, to copy by hand. */
 export function CopyLinkDialog({ url, hint, onClose }: CopyLinkDialogProps) {
+  const copy = useMessages(shareMessages);
   const [copied, setCopied] = useState(false);
   if (url === null) return null;
   const close = () => {
@@ -23,18 +26,18 @@ export function CopyLinkDialog({ url, hint, onClose }: CopyLinkDialogProps) {
     <Dialog
       open
       size="sm"
-      title="링크 복사"
+      title={copy.copyLinkTitle}
       onClose={close}
       footer={
         <Button variant="primary" icon={copied ? 'check' : 'link'} onClick={() => void copyText(url).then(setCopied)}>
-          {copied ? '복사했어요' : '복사'}
+          {copied ? copy.copied : copy.copy}
         </Button>
       }
     >
       <p className="copy-link__hint">{hint}</p>
       <input
         className="copy-link__url"
-        aria-label="영상 링크"
+        aria-label={copy.filmLinkLabel}
         readOnly
         value={url}
         data-autofocus

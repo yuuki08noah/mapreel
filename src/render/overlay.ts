@@ -1,5 +1,6 @@
 // OWNER: render agent. Canvas-2D overlay drawn on top of the map, identical in preview and export.
 import type { Corner, Film, FilmSettings, FontId, Stop } from '../core/types';
+import { getLanguage, messagesFor, type Language } from '../i18n';
 import type { FrameState, Segment, Timeline } from '../core/timeline';
 import { attributionFor } from '../map/attribution';
 import { createBuffer, type BufferCanvas, type Context2D } from './canvasBuffer';
@@ -7,8 +8,9 @@ import { createBoldCache, drawBoldIntro, drawBoldOutro, resetBoldCache, type Bol
 import { drawPostcard, type CardKind, type PostcardCache } from './cardPostcard';
 import { cornerAcross, cornerPlan, isLeftCorner, isTopCorner } from './corners';
 import type { DateRange } from './dateRange';
-import { FLAG_FONT_FAMILY, OVERLAY_LABELS, currentFontEpoch, overlayFont } from './fonts';
+import { FLAG_FONT_FAMILY, currentFontEpoch, overlayFont } from './fonts';
 import { distanceDecimals, formatDistance, formatQuantizedDistance, metersToUnits, quantizeDistance } from './format';
+import { OVERLAY_MESSAGES } from './messages';
 import {
   CARD_MARGIN, DIVIDER, EDGE_MARGIN, INK, INK_MUTED, INK_SOFT, INVISIBLE, PANEL,
   clamp01, dodgeLogo, easeOutCubic, ellipsize, fitText, isLandscape, recapFigures, recapSource, sameRecap, widestLine,
@@ -132,6 +134,8 @@ interface StatsLayout {
   units: Film['settings']['units'];
   stopCount: number;
   corner: Corner;
+  language: Language;
+  stopsLabel: string;
   decimals: 0 | 1;
   value: TabularFont;
   counter: TabularFont;
@@ -217,6 +221,7 @@ interface OverlayCache {
   logoZone: LogoZone;
   attribution: AttributionSprite | null;
   attributionSettings: FilmSettings | null;
+  attributionLegs: Film['legs'] | null;
   distanceQuantized: number;
   distanceText: string;
   counterReached: number;
@@ -235,7 +240,7 @@ function cacheFor(ctx: Context2D, o: OverlayContext): OverlayCache {
       scrim: null, photoShadow: null, intro: null, caption: null, stats: null, outro: null,
       bold: createBoldCache(), postcard: { sprite: null },
       logoZone: { active: false, left: false, top: false, width: 0, height: 0 },
-      logo: null, attribution: null, attributionSettings: null,
+      logo: null, attribution: null, attributionSettings: null, attributionLegs: null,
       distanceQuantized: -1, distanceText: '', counterReached: -1, counterTotal: -1, counterText: '',
     };
     caches.set(ctx, cache);
@@ -259,6 +264,7 @@ function cacheFor(ctx: Context2D, o: OverlayContext): OverlayCache {
     cache.logo = null;
     cache.attribution = null;
     cache.attributionSettings = null;
+    cache.attributionLegs = null;
   }
   return cache;
 }
@@ -409,8 +415,9 @@ function statsLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext, cor
   const { units, font } = o.film.settings;
   const totalDistance = o.timeline.totalDistance;
   const stopCount = o.film.stops.length;
+  const language = getLanguage();
   const cached = cache.stats;
-  if (cached && cached.totalDistance === totalDistance && cached.units === units && cached.stopCount === stopCount && cached.corner === corner) return cached;
+  if (cached && cached.totalDistance === totalDistance && cached.units === units && cached.stopCount === stopCount && cached.corner === corner && cached.language === language) return cached;
 
   const { scale } = o;
   const totalInUnits = metersToUnits(totalDistance, units);
@@ -420,7 +427,8 @@ function statsLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext, cor
   const smallFont = counter.font;
   ctx.font = smallFont;
   const unitWidth = ctx.measureText(units).width;
-  const labelWidth = ctx.measureText(OVERLAY_LABELS.stops).width;
+  const stopsLabel = messagesFor(OVERLAY_MESSAGES, language).stops;
+  const labelWidth = ctx.measureText(stopsLabel).width;
   const counterWidth = tabularWidth(`${stopCount}/${stopCount}`, counter);
   const valueWidth = tabularWidth(formatDistance(totalInUnits, decimals), value);
 
@@ -435,7 +443,7 @@ function statsLayout(ctx: Context2D, cache: OverlayCache, o: OverlayContext, cor
   const textRight = left + panelWidth - STATS_PADDING_X * scale;
 
   cache.stats = {
-    totalDistance, units, stopCount, corner, decimals, value, counter, smallFont, panel, panelWidth, textRight,
+    totalDistance, units, stopCount, corner, language, stopsLabel, decimals, value, counter, smallFont, panel, panelWidth, textRight,
     valueRight: textRight - unitWidth - 5 * scale,
     labelRight: textRight - counterWidth - 6 * scale,
     counterBaseline: top + 22 * scale,
@@ -465,7 +473,7 @@ function drawStats(ctx: Context2D, cache: OverlayCache, o: OverlayContext, layou
   ctx.font = layout.smallFont;
   ctx.fillStyle = INK_MUTED;
   ctx.textAlign = 'right';
-  ctx.fillText(OVERLAY_LABELS.stops, layout.labelRight, layout.counterBaseline);
+  ctx.fillText(layout.stopsLabel, layout.labelRight, layout.counterBaseline);
   ctx.fillText(layout.units, layout.textRight, layout.valueBaseline);
   ctx.textAlign = 'center';
   ctx.fillStyle = INK_SOFT;
@@ -815,9 +823,10 @@ function drawLogo(ctx: Context2D, o: OverlayContext, sprite: LogoSprite, corner:
 function attributionSprite(ctx: Context2D, cache: OverlayCache, o: OverlayContext): AttributionSprite {
   const settings = o.film.settings;
   const cached = cache.attribution;
-  if (cached && cache.attributionSettings === settings) return cached;
+  if (cached && cache.attributionSettings === settings && cache.attributionLegs === o.film.legs) return cached;
   cache.attributionSettings = settings;
-  const text = attributionFor(settings);
+  cache.attributionLegs = o.film.legs;
+  const text = attributionFor(o.film);
   if (cached && cached.text === text) return cached;
 
   const { scale } = o;

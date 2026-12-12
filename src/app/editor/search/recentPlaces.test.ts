@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { preloadGazetteer, searchLocalPlaces } from '../../../services/gazetteer';
 import type { Place } from '../../../services/geocode';
-import { RECENT_LIMIT, parseRecentPlaces, withRecentPlace } from './recentPlaces';
+import { RECENT_LIMIT, parseRecentPlaces, recentPlaceIn, withRecentPlace } from './recentPlaces';
 
 const place = (name: string, lng: number): Place => ({ name, label: `${name} · 일본`, lngLat: [lng, 35], countryCode: 'JP', countryName: '일본', kind: 'city' });
 
@@ -39,5 +40,21 @@ describe('parseRecentPlaces', () => {
   it('skips entries that could not become a stop', () => {
     const stored = JSON.stringify([place('도쿄', 139), { name: '좌표 없음', label: '' }, { name: '', label: '', lngLat: [1, 2] }, { name: '숫자 아님', label: '', lngLat: ['a', 2] }, null]);
     expect(parseRecentPlaces(stored).map((recent) => recent.name)).toEqual(['도쿄']);
+  });
+});
+
+describe('recentPlaceIn', () => {
+  beforeAll(() => preloadGazetteer());
+
+  it('names a place the offline index knows in the interface language, both ways', () => {
+    const [osaka] = searchLocalPlaces('오사카', 1, 'ko');
+    const english = recentPlaceIn(osaka, 'en');
+    expect(english.name).toBe('Osaka');
+    expect(recentPlaceIn(english, 'ko').name).toBe('오사카');
+  });
+
+  it('keeps a place that only shares its name with one the index knows', () => {
+    const elsewhere = place('오사카', 0);
+    expect(recentPlaceIn(elsewhere, 'en')).toBe(elsewhere);
   });
 });

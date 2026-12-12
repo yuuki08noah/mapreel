@@ -1,17 +1,17 @@
 // A film's route packed into a URL fragment: the backup that survives the browser's storage being wiped.
 // Carries stops, legs (hand-drawn paths included) and settings. Photos, the logo and music stay behind.
-import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, uid, UNTITLED_FILM_NAME } from '../../core/defaults';
+import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, uid, untitledFilmName } from '../../core/defaults';
 import { clamp } from '../../core/geo';
 import type { Film, FilmSettings, Leg, LngLat, Stop, TravelMode, Vehicle } from '../../core/types';
 import { simplifyPath } from '../../services/geometry';
+import { LocalizedError } from '../../i18n';
 import { distanceKm } from '../geo';
+import { filmLinkErrors } from './messages';
 
-/** A link that cannot be turned into a film; `message` is ready to show to the user. */
-export class FilmLinkError extends Error {}
+/** A link that cannot be turned into a film; its message is ready to show to the user. */
+export class FilmLinkError extends LocalizedError {}
 
-const DAMAGED = '링크가 잘렸거나 손상됐어요. 링크 전체를 다시 복사해 주세요';
-const TOO_NEW = '더 새로운 Mapreel에서 만든 링크예요. 새로고침한 뒤 다시 열어 주세요';
-const UNSUPPORTED = '이 브라우저에서는 링크를 열 수 없어요';
+const { damaged: DAMAGED, tooNew: TOO_NEW, unsupported: UNSUPPORTED } = filmLinkErrors;
 
 const FORMAT_VERSION = 1;
 /** First payload character: how the JSON behind it is packed. */
@@ -100,7 +100,7 @@ const SETTING_RULES: Record<keyof LinkSettings, SettingRule> = {
 };
 
 const SETTING_KEYS = Object.keys(SETTING_RULES) as (keyof LinkSettings)[];
-const TRAVEL_MODES: readonly unknown[] = ['flight', 'drive', 'bike', 'walk', 'train', 'sea', 'line'] satisfies TravelMode[];
+const TRAVEL_MODES: readonly unknown[] = ['flight', 'drive', 'bus', 'bike', 'walk', 'train', 'sea', 'line'] satisfies TravelMode[];
 const VEHICLES: readonly unknown[] = ['none', 'plane', 'car', 'bus', 'train', 'bike', 'walker', 'boat', 'balloon', 'helicopter'] satisfies Vehicle[];
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const COUNTRY_CODE = /^[A-Z]{2}$/;
@@ -245,7 +245,7 @@ function unpackFilm(value: unknown): Film {
   const now = Date.now();
   return {
     id: uid(),
-    name: name || UNTITLED_FILM_NAME,
+    name: name || untitledFilmName(),
     autoName: value.a === 1 || name === '',
     createdAt: now,
     updatedAt: now,

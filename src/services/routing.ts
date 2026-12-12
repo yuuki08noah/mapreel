@@ -1,11 +1,17 @@
 import type { LngLat, TravelMode } from '../core/types';
 import { distanceMeters } from '../core/geo';
-import { continuousLongitude, flightArcPath, greatCirclePath, makeLongitudesContinuous, simplifyPath, straightPath, wrapLongitude } from './geometry';
+import { flightPath } from './airroute';
+import { continuousLongitude, greatCirclePath, makeLongitudesContinuous, simplifyPath, straightPath, wrapLongitude } from './geometry';
 import { LruCache } from './lru';
+import { routeRail } from './railroute';
 import { createConcurrentQueue } from './rateLimit';
+import { routeSea } from './searoute';
 
-export { flightArcPath } from './geometry';
 export { travelDistanceMeters } from '../core/geo';
+
+/** Stored on every leg routeLeg routes; a leg with an older version (or none) was routed by a build that drew boats
+ *  on the great circle, trains on roads and flights through closed airspace. */
+export const ROUTE_VERSION = 2;
 
 type RoutingProfile = 'car' | 'bike' | 'foot';
 
@@ -37,6 +43,7 @@ const runRouteRequest = createConcurrentQueue(3);
 function routingProfile(from: LngLat, to: LngLat, mode: TravelMode): RoutingProfile | null {
   switch (mode) {
     case 'drive':
+    case 'bus':
       return 'car';
     case 'bike':
       return 'bike';
@@ -150,9 +157,26 @@ function prepareRoutedPath(routed: LngLat[], from: LngLat, to: LngLat): LngLat[]
   return path;
 }
 
+/** A boat follows the sea lanes; without them (the network did not load, or joins neither end) it crosses on the great circle. */
+async function routeBoat(from: LngLat, to: LngLat, signal?: AbortSignal): Promise<{ geometry: LngLat[]; fallback: boolean }> {
+  try {
+    const geometry = await routeSea(from, to);
+    signal?.throwIfAborted();
+    if (geometry) return { geometry, fallback: false };
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return { geometry: directPath(from, to, 'sea'), fallback: true };
+}
+
 /** Routed geometries are shared with the cache: treat them as immutable. */
 export async function routeLeg(from: LngLat, to: LngLat, mode: TravelMode, signal?: AbortSignal): Promise<{ geometry: LngLat[]; fallback: boolean }> {
   signal?.throwIfAborted();
+  if (mode === 'sea') return routeBoat(from, to, signal);
+  if (mode === 'train') {
+    const railway = await routeRail(from, to, signal);
+    if (railway) return { geometry: railway, fallback: false };
+  }
   const profile = routingProfile(from, to, mode);
   if (!profile) return { geometry: directPath(from, to, mode), fallback: false };
 
@@ -178,8 +202,9 @@ export async function routeLeg(from: LngLat, to: LngLat, mode: TravelMode, signa
   }, signal);
 }
 
+/** The path drawn without routing: flights on their arc round closed airspace, boats on the great circle, the rest straight on the map. */
 export function directPath(from: LngLat, to: LngLat, mode: TravelMode): LngLat[] {
-  if (mode === 'flight') return flightArcPath(from, to);
+  if (mode === 'flight') return flightPath(from, to);
   return mode === 'sea' ? greatCirclePath(from, to) : straightPath(from, to);
 }
 

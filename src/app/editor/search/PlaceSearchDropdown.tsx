@@ -1,11 +1,14 @@
 import { useId, useState, type KeyboardEvent } from 'react';
+import { useMessages } from '../../../i18n';
 import { Icon } from '../../ui';
+import { searchMessages } from './messages';
 import { PlaceOptions } from './PlaceOptions';
 import { keepFocus, usePlacePick } from './usePlacePick';
 import { usePlaceSearch } from './usePlaceSearch';
 
 /** Desktop layout: results drop down under the field; after each add the field is empty and still focused. */
 export function PlaceSearchDropdown() {
+  const t = useMessages(searchMessages);
   const search = usePlaceSearch();
   const { inputRef, compositionHandlers, pick } = usePlacePick(search);
   const [open, setOpen] = useState(false);
@@ -17,7 +20,7 @@ export function PlaceSearchDropdown() {
   const places = search.results;
   const showList = open && places.length > 0;
   const activeIndex = Math.min(highlighted, places.length - 1);
-  const note = search.waitingToAdd ? '찾는 대로 바로 넣을게요.' : search.message;
+  const note = search.waitingToAdd ? t.addWhenFoundNote : search.message ? t[search.message] : null;
 
   const highlight = (index: number) => {
     setHighlighted(index);
@@ -51,12 +54,12 @@ export function PlaceSearchDropdown() {
           className="search-field__input"
           type="text"
           role="combobox"
-          aria-label="장소 검색"
+          aria-label={t.searchPlaces}
           aria-expanded={showList}
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={showList ? `${listId}-${activeIndex}` : undefined}
-          placeholder="도시, 공항, 명소 검색"
+          placeholder={t.placeholder}
           autoComplete="off"
           spellCheck={false}
           value={search.text}
@@ -74,11 +77,11 @@ export function PlaceSearchDropdown() {
           onKeyDown={onKeyDown}
           {...compositionHandlers}
         />
-        {search.searching ? <span className="spinner" role="status" aria-label="검색 중" /> : null}
+        {search.searching ? <span className="spinner" role="status" aria-label={t.searching} /> : null}
       </div>
       {showList ? (
         <div className="search-dropdown" onPointerDown={keepFocus} onMouseDown={keepFocus}>
-          <PlaceOptions id={listId} label="검색 결과" places={places} activeIndex={activeIndex} onActivate={highlight} onPick={pick} />
+          <PlaceOptions id={listId} label={t.results} places={places} activeIndex={activeIndex} onActivate={highlight} onPick={pick} />
         </div>
       ) : null}
       {open && note ? (
@@ -87,7 +90,7 @@ export function PlaceSearchDropdown() {
         </p>
       ) : null}
       <p className="visually-hidden" role="status">
-        {search.added ? `${search.added.name} 추가했어요` : null}
+        {search.added ? t.added(search.added.name) : null}
       </p>
     </div>
   );

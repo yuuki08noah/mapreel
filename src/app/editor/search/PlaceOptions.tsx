@@ -1,7 +1,9 @@
 import { useEffect, useRef } from 'react';
+import { useLanguage } from '../../../i18n';
 import type { Place } from '../../../services/geocode';
 import { Icon } from '../../ui';
 import { flagEmoji } from '../labels';
+import { searchMessages } from './messages';
 import { placeKey, placeSubtitle } from './placeText';
 
 interface PlaceOptionsProps {
@@ -23,17 +25,19 @@ export function PlaceOptions({ id, label, places, activeIndex, onActivate, onPic
     listRef.current?.children[activeIndex]?.scrollIntoView({ block: 'nearest' });
   }, [activeIndex]);
 
+  const language = useLanguage();
+  const t = searchMessages[language];
   return (
     <ul className="search-options" id={id} role="listbox" aria-label={label} ref={listRef}>
       {places.map((place, index) => {
-        const subtitle = placeSubtitle(place);
+        const subtitle = placeSubtitle(place, language);
         return (
           <li
             key={`${placeKey(place)}|${index}`}
             id={`${id}-${index}`}
             role="option"
             aria-selected={index === activeIndex}
-            aria-label={subtitle ? `${place.name}, ${subtitle} 추가` : `${place.name} 추가`}
+            aria-label={t.addPlace(place.name, subtitle)}
             className="search-option"
             // Movement only: a list appearing under a resting pointer must not steal the highlight from the top match.
             onPointerMove={onActivate && index !== activeIndex ? () => onActivate(index) : undefined}

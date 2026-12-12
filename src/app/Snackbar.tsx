@@ -1,3 +1,5 @@
+import { useMessages } from '../i18n';
+import { appMessages } from './messages';
 import { IconButton } from './ui';
 
 interface SnackbarProps {
@@ -9,6 +11,7 @@ interface SnackbarProps {
 }
 
 export function Snackbar({ message, tone = 'neutral', actionLabel, onAction, onDismiss }: SnackbarProps) {
+  const t = useMessages(appMessages);
   return (
     <div className="snackbar" data-tone={tone} role={tone === 'danger' ? 'alert' : 'status'}>
       <span className="snackbar__message">{message}</span>
@@ -17,7 +20,7 @@ export function Snackbar({ message, tone = 'neutral', actionLabel, onAction, onD
           {actionLabel}
         </button>
       ) : null}
-      <IconButton label="닫기" icon="close" onClick={onDismiss} />
+      <IconButton label={t.close} icon="close" onClick={onDismiss} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-/* Hallmark · component: editor side panels (스타일 · 타이밍 · 자막 · 내보내기) · genre: modern-minimal · theme: project tokens
+/* Hallmark · component: editor side panels (Style · Timing · Titles · Export) · genre: modern-minimal · theme: project tokens
  * states: default · hover · focus · active · disabled · loading · error · success
  * contrast: pass (text is fg / fg-muted on surface..surface-2; map and theme swatches are user content, outlined for visibility)
  */
@@ -9,7 +9,7 @@
 .panel-empty__title { margin: var(--space-xs) 0 0; font-size: var(--text-sm); font-weight: 600; color: var(--color-fg); }
 .panel-empty__text { max-width: 34ch; margin: 0 0 var(--space-sm); font-size: var(--text-xs); line-height: 1.5; }
 
-/* ---- 스타일 ---- */
+/* ---- Style ---- */
 .style-card { display: grid; gap: 6px; }
 .style-card__thumb {
   position: relative; display: block; aspect-ratio: 16 / 10; overflow: hidden;
@@ -50,7 +50,7 @@
 .theme-chip__dots span { flex: 1; background: var(--theme-dot); }
 .theme-chip__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
-/* ---- 타이밍 ---- */
+/* ---- Timing ---- */
 .timing-total { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-md); }
 .timing-total__label { color: var(--color-fg-muted); }
 .timing-total__value { font-family: var(--font-display); font-size: var(--text-xl); font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.1; color: var(--color-fg); }
@@ -104,7 +104,7 @@
 .timing-param__auto:focus-visible { outline: var(--ui-focus-ring); outline-offset: 2px; }
 .timing-param__auto[aria-pressed='true'] { font-weight: 500; color: var(--color-fg); background: var(--color-surface-3); border-color: var(--color-border-strong); }
 
-/* ---- 자막 ---- */
+/* ---- Titles ---- */
 .font-list { gap: 2px; margin: 0 calc(var(--space-sm) * -1); }
 .font-option { display: flex; align-items: center; gap: var(--space-sm); height: 36px; padding: 0 var(--space-sm); border-radius: var(--radius-sm); transition: background-color var(--dur-fast) var(--ease-out); }
 @media (hover: hover) { .ui-choice:hover .font-option { background: var(--color-surface-2); } }
@@ -118,7 +118,7 @@
 .caption-list { display: grid; gap: var(--space-md); }
 .caption-row { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; column-gap: var(--space-sm); }
 
-/* ---- 내보내기 ---- */
+/* ---- Export ---- */
 .audio-track { display: flex; align-items: center; gap: var(--space-sm); height: var(--ui-control-height); padding: 0 var(--space-xs) 0 var(--space-sm); color: var(--color-fg-muted); background: var(--color-surface-2); border: 1px solid var(--color-border); border-radius: var(--radius-sm); }
 .audio-track__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-fg); }
 .audio-track__duration { flex: none; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
@@ -139,7 +139,7 @@
 .export-run__numbers { font-variant-numeric: tabular-nums; color: var(--color-fg-muted); }
 .export-run__meta { margin: 0; font-size: var(--text-xs); overflow-wrap: anywhere; color: var(--color-fg-muted); }
 
-/* ==== 자막 탭 추가: 카드 디자인 · 모서리 고르기 · 로고 (OverlayPlus, append-only) ==== */
+/* ==== Titles tab additions: card design · corner picker · logo (OverlayPlus, append-only) ==== */
 .card-designs { transition: opacity var(--dur-fast) var(--ease-out); }
 .card-designs[data-disabled] { opacity: 0.45; }
 .card-design { display: grid; gap: 6px; }

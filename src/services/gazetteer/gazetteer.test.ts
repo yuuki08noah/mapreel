@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { isGazetteerReady, localPlaceNameKeys, preloadGazetteer, searchLocalPlaces } from './index';
 import { initialConsonants, isConsonantKey, searchKey } from './normalize';
 
-const names = (query: string, limit?: number): string[] => searchLocalPlaces(query, limit).map((place) => place.name);
+const searchInKorean = (query: string, limit?: number) => searchLocalPlaces(query, limit, 'ko');
+const names = (query: string, limit?: number): string[] => searchInKorean(query, limit).map((place) => place.name);
 
 describe('searchKey', () => {
   it('folds case, diacritics, spaces and punctuation of Latin text', () => {
@@ -46,15 +47,29 @@ describe('searchLocalPlaces', () => {
   });
 
   it('describes a city, an airport and a country', () => {
-    const [osaka] = searchLocalPlaces('오사카');
+    const [osaka] = searchInKorean('오사카');
     expect(osaka).toMatchObject({ name: '오사카', label: '오사카 · 일본', countryCode: 'JP', countryName: '일본', kind: 'city', source: 'local' });
     expect(osaka.lngLat[0]).toBeCloseTo(135.5, 1);
     expect(osaka.lngLat[1]).toBeCloseTo(34.69, 1);
     expect(osaka.importance).toBeGreaterThan(6.5);
 
-    expect(searchLocalPlaces('인천국제공항')[0]).toMatchObject({ name: '인천국제공항 (ICN)', label: '인천국제공항 (ICN) · 대한민국', countryCode: 'KR', kind: 'airport', source: 'local' });
-    expect(searchLocalPlaces('일본')[0]).toMatchObject({ name: '일본', label: '일본', countryCode: 'JP', countryName: '일본', kind: 'country' });
-    expect(searchLocalPlaces('오사카')[0]).toBe(osaka);
+    expect(searchInKorean('인천국제공항')[0]).toMatchObject({ name: '인천국제공항 (ICN)', label: '인천국제공항 (ICN) · 대한민국', countryCode: 'KR', kind: 'airport', source: 'local' });
+    expect(searchInKorean('일본')[0]).toMatchObject({ name: '일본', label: '일본', countryCode: 'JP', countryName: '일본', kind: 'country' });
+    expect(searchInKorean('오사카')[0]).toBe(osaka);
+  });
+
+  it('names places in English unless Korean is asked for, whichever script the query is in', () => {
+    for (const query of ['도쿄', 'tokyo']) {
+      expect(searchLocalPlaces(query)[0]).toMatchObject({ name: 'Tokyo', label: 'Tokyo · Japan', countryName: 'Japan' });
+      expect(searchInKorean(query)[0]).toMatchObject({ name: '도쿄', label: '도쿄 · 일본', countryName: '일본' });
+    }
+    const [osaka] = searchLocalPlaces('오사카', 8, 'en');
+    expect(osaka).toMatchObject({ name: 'Osaka', label: 'Osaka · Japan', countryCode: 'JP' });
+    expect(localPlaceNameKeys(osaka)).toEqual(expect.arrayContaining([searchKey('오사카'), 'osaka']));
+    expect(searchLocalPlaces('icn')[0]).toMatchObject({ name: 'Incheon International Airport (ICN)', label: 'Incheon International Airport (ICN) · South Korea' });
+    expect(searchLocalPlaces('일본')[0]).toMatchObject({ name: 'Japan', label: 'Japan', countryName: 'Japan', kind: 'country' });
+    expect(searchLocalPlaces('미국')[0]).toMatchObject({ name: 'United States', kind: 'country' });
+    expect(searchLocalPlaces('고성').map((place) => place.label)).toEqual(['Goseong · South Gyeongsang, South Korea', 'Goseong · Gangwon, South Korea']);
   });
 
   it('matches Hangul while a syllable is still being composed', () => {
@@ -93,7 +108,7 @@ describe('searchLocalPlaces', () => {
   it('finds airports by IATA code', () => {
     expect(names('icn')[0]).toBe('인천국제공항 (ICN)');
     expect(names('KIX')[0]).toBe('간사이 국제공항 (KIX)');
-    expect(searchLocalPlaces('cts')[0]).toMatchObject({ name: '신치토세 공항 (CTS)', kind: 'airport', countryCode: 'JP' });
+    expect(searchInKorean('cts')[0]).toMatchObject({ name: '신치토세 공항 (CTS)', kind: 'airport', countryCode: 'JP' });
     expect(names('인천공항')[0]).toBe('인천국제공항 (ICN)');
   });
 
@@ -111,7 +126,7 @@ describe('searchLocalPlaces', () => {
     const london = names('런던');
     expect(london.slice(0, 3)).toEqual(['런던', '런던', '런던']);
     expect(london.indexOf('런던 히드로 공항 (LHR)')).toBeLessThan(london.indexOf('이스트런던'));
-    expect(searchLocalPlaces('런던')[0].countryCode).toBe('GB');
+    expect(searchInKorean('런던')[0].countryCode).toBe('GB');
     // Well-travelled places lead their first letter.
     expect(names('다')[0]).toBe('다낭');
     expect(names('일')[0]).toBe('일본');
@@ -134,9 +149,9 @@ describe('searchLocalPlaces', () => {
   });
 
   it('tells namesakes in one country apart by region', () => {
-    const labels = searchLocalPlaces('광주').map((place) => place.label);
+    const labels = searchInKorean('광주').map((place) => place.label);
     expect(labels).toEqual(expect.arrayContaining(['광주 · 대한민국', '광주 · 경기, 대한민국']));
-    expect(searchLocalPlaces('고성').map((place) => place.label)).toEqual(['고성 · 경남, 대한민국', '고성 · 강원, 대한민국']);
+    expect(searchInKorean('고성').map((place) => place.label)).toEqual(['고성 · 경남, 대한민국', '고성 · 강원, 대한민국']);
   });
 
   it('respects the limit and ignores queries without letters', () => {
@@ -148,7 +163,7 @@ describe('searchLocalPlaces', () => {
   });
 
   it('lists every name of a place it returned, as search keys', () => {
-    const [osaka] = searchLocalPlaces('오사카');
+    const [osaka] = searchInKorean('오사카');
     expect(localPlaceNameKeys(osaka)).toEqual(expect.arrayContaining([searchKey('오사카'), searchKey('오사카시'), 'osaka']));
     expect(localPlaceNameKeys({ ...osaka })).toBeNull();
   });

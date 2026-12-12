@@ -1,12 +1,15 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type PointerEvent } from 'react';
 import { travelDistanceMeters } from '../../core/geo';
 import type { FilmSettings, Leg, LngLat, Stop } from '../../core/types';
+import { useLanguage } from '../../i18n';
+import { inBothLanguages, storeMessages, type LegNotice } from '../messages';
 import { editorSession, useEditor } from '../store';
 import { Icon, IconButton, Tooltip } from '../ui';
 import { PenIcon } from './drawing';
 import { InlineText } from './InlineText';
 import { MODE_OPTIONS, VEHICLE_OPTIONS, flagEmoji, formatDistance } from './labels';
 import { MenuPicker } from './MenuPicker';
+import { editorMessages } from './messages';
 import { StopPhotos, photosFromFiles } from './StopPhotos';
 
 const AUTO_SCROLL_EDGE = 48;
@@ -24,6 +27,7 @@ interface StopRowProps {
 }
 
 const StopRow = memo(function StopRow({ stop, index, selected, addingPhotos, photosBusy, onAddPhotos }: StopRowProps) {
+  const t = editorMessages[useLanguage()];
   const flag = flagEmoji(stop.countryCode);
   return (
     <div className="stop-row" data-selected={selected || undefined} onClick={() => useEditor.getState().select({ kind: 'stop', index })}>
@@ -32,8 +36,8 @@ const StopRow = memo(function StopRow({ stop, index, selected, addingPhotos, pho
         className="stop-row__handle"
         data-drag-handle
         data-part="handle"
-        aria-label={`${stop.name} 순서 바꾸기`}
-        title="끌어서 순서 바꾸기 (Alt+↑↓)"
+        aria-label={t.reorderStop(stop.name)}
+        title={t.dragToReorder}
       >
         <Icon name="drag" size={16} />
       </button>
@@ -42,7 +46,7 @@ const StopRow = memo(function StopRow({ stop, index, selected, addingPhotos, pho
         className="stop-row__name"
         data-part="name"
         value={stop.name}
-        label={`${index + 1}번째 장소 이름`}
+        label={t.stopName(index + 1)}
         onCommit={(name) => useEditor.getState().updateStop(index, { name })}
       />
       {flag ? (
@@ -52,11 +56,11 @@ const StopRow = memo(function StopRow({ stop, index, selected, addingPhotos, pho
       ) : null}
       {addingPhotos ? (
         <span className="stop-row__busy">
-          <span className="spinner" role="status" aria-label="사진을 넣는 중" />
+          <span className="spinner" role="status" aria-label={t.addingPhotos} />
         </span>
       ) : (
         <IconButton
-          label="사진 추가"
+          label={t.addPhotos}
           icon="photo"
           data-part="photos"
           disabled={photosBusy}
@@ -67,7 +71,7 @@ const StopRow = memo(function StopRow({ stop, index, selected, addingPhotos, pho
         />
       )}
       <IconButton
-        label={`${stop.name} 삭제`}
+        label={t.deleteStop(stop.name)}
         icon="trash"
         data-part="delete"
         onClick={(event) => {
@@ -85,15 +89,18 @@ interface LegRowProps {
   selected: boolean;
   /** This leg is the one being drawn on the map right now. */
   drawing: boolean;
-  notice: string | undefined;
+  notice: LegNotice | undefined;
   units: FilmSettings['units'];
   from: LngLat;
   to: LngLat;
 }
 
 const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, units, from, to }: LegRowProps) {
+  const language = useLanguage();
+  const t = editorMessages[language];
   const kilometers = travelDistanceMeters(leg.mode, from, to, leg.geometry) / 1000;
-  const drawLabel = leg.drawn ? '다시 그리기' : '직접 그리기';
+  const drawLabel = leg.drawn ? t.redraw : t.drawByHand;
+  const noticeText = notice ? storeMessages[language][notice] : undefined;
   return (
     <div
       className="leg-row"
@@ -102,12 +109,12 @@ const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, uni
       data-drawn={leg.drawn || undefined}
       onClick={() => useEditor.getState().select({ kind: 'leg', index })}
     >
-      <MenuPicker label="이동 수단" value={leg.mode} options={MODE_OPTIONS} onChange={(mode) => useEditor.getState().updateLeg(index, { mode })} />
+      <MenuPicker label={t.travelMode} value={leg.mode} options={MODE_OPTIONS[language]} onChange={(mode) => useEditor.getState().updateLeg(index, { mode })} />
       <MenuPicker
-        label="지도에 보일 탈것"
-        prefix="탈것"
+        label={t.vehicleOnMap}
+        prefix={t.vehiclePrefix}
         value={leg.vehicle}
-        options={VEHICLE_OPTIONS}
+        options={VEHICLE_OPTIONS[language]}
         onChange={(vehicle) => useEditor.getState().updateLeg(index, { vehicle })}
       />
       <Tooltip content={drawLabel}>
@@ -126,17 +133,17 @@ const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, uni
           <PenIcon size={14} />
         </button>
       </Tooltip>
-      <span className="leg-row__distance">{formatDistance(kilometers, units)}</span>
+      <span className="leg-row__distance">{formatDistance(kilometers, units, language)}</span>
       {leg.status === 'pending' ? (
         <span className="leg-row__status">
-          <span className="spinner" role="status" aria-label="경로 찾는 중" />
+          <span className="spinner" role="status" aria-label={t.findingRoute} />
         </span>
-      ) : notice ? (
+      ) : noticeText ? (
         <button
           type="button"
           className="leg-row__status leg-row__warning"
-          aria-label={`${notice}. 다시 찾기`}
-          title={`${notice}. 누르면 다시 찾아요.`}
+          aria-label={t.legNoticeRetry(noticeText)}
+          title={t.legNoticeRetryTitle(noticeText)}
           onClick={(event) => {
             event.stopPropagation();
             useEditor.getState().rerouteLeg(index);
@@ -147,9 +154,9 @@ const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, uni
       ) : null}
       {leg.drawn ? (
         <span className="leg-row__drawn">
-          <span className="leg-row__badge" title="이동 수단을 바꾸면 그린 길 대신 경로를 다시 찾아요">
+          <span className="leg-row__badge" title={t.drawnBadgeTitle}>
             <PenIcon size={12} />
-            직접 그림
+            {t.drawnBadge}
           </span>
         </span>
       ) : null}
@@ -185,6 +192,8 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 }
 
 export function StopList() {
+  const language = useLanguage();
+  const t = editorMessages[language];
   const stops = useEditor((state) => state.film?.stops);
   const legs = useEditor((state) => state.film?.legs);
   const units = useEditor((state) => state.film?.settings.units ?? 'km');
@@ -232,10 +241,14 @@ export function StopList() {
       if (index < 0) return;
       await state.addStopPhotos(index, added);
       const skipped = files.length - added.length;
-      if (skipped > 0) useEditor.setState({ error: added.length === 0 ? '사진을 읽지 못했어요. JPEG, PNG, WebP 파일을 써 주세요.' : `읽지 못한 사진 ${skipped}장은 빠졌어요` });
+      if (skipped > 0) {
+        useEditor.setState({
+          error: inBothLanguages(editorMessages, (messages) => (added.length === 0 ? messages.photosNotAdded : messages.photosSkipped(skipped))),
+        });
+      }
     } catch (error) {
       console.error('Could not add photos to the stop', error);
-      if (editorSession() === session) useEditor.setState({ error: '사진을 넣지 못했어요' });
+      if (editorSession() === session) useEditor.setState({ error: inBothLanguages(editorMessages, (messages) => messages.photosAddFailed) });
     } finally {
       setAddingPhotosTo(null);
     }
@@ -365,7 +378,7 @@ export function StopList() {
     if (toIndex < 0 || toIndex >= stops.length) return;
     focusAfterMove.current = { stopId: stops[fromIndex].id, part };
     useEditor.getState().moveStop(fromIndex, toIndex);
-    setAnnouncement(`${stops[fromIndex].name}, ${stops.length}곳 중 ${toIndex + 1}번째로 옮겼어요`);
+    setAnnouncement(t.stopMoved(stops[fromIndex].name, toIndex + 1, stops.length));
   };
 
   let totalKilometers = 0;
@@ -376,7 +389,8 @@ export function StopList() {
   return (
     <div className="stop-list">
       <p className="stop-list__summary">
-        장소 {stops.length}곳{legs.length > 0 ? <span>총 {formatDistance(totalKilometers, units)}</span> : null}
+        {t.stopSummary(stops.length)}
+        {legs.length > 0 ? <span>{t.totalDistance(formatDistance(totalKilometers, units, language))}</span> : null}
       </p>
       <ol
         className="stop-list__items"

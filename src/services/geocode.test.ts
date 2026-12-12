@@ -132,7 +132,7 @@ describe('searchPlaces', () => {
   it('asks Photon and Nominatim together for a Korean query and merges their answers', async () => {
     answer({ photon: PHOTON_GYEONGBOK, nominatim: NOMINATIM_GYEONGBOKGUNG });
 
-    const places = await settled(searchPlaces('경복궁', { near: [126.98, 37.57] }));
+    const places = await settled(searchPlaces('경복궁', { near: [126.98, 37.57], lang: 'ko' }));
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(Object.fromEntries(requestsTo(PHOTON)[0].searchParams)).toEqual({ q: '경복궁', limit: '8', lang: 'default', lat: '37.6', lon: '127' });
@@ -142,6 +142,18 @@ describe('searchPlaces', () => {
     // The palace comes from both services and is listed once; the station of the same name 400 m away is another place.
     expect(places.map((place) => `${place.name}/${place.kind}`)).toEqual(['경복/restaurant', '경복궁/castle', '경복궁/station']);
     expect(places[1]).toEqual({ name: '경복궁', label: '경복궁, 서울특별시, 대한민국', lngLat: [126.977, 37.5796], countryCode: 'KR', countryName: '대한민국', kind: 'castle', locality: '서울특별시', source: 'remote', importance: 2 });
+  });
+
+  it('names the results of a Korean query in English unless Korean is asked for', async () => {
+    answer({ photon: photonNamed, nominatim: nominatimNamed });
+    await settled(searchPlaces('도쿄 타워'));
+    expect(requestsTo(PHOTON)[0].searchParams.get('lang')).toBe('en');
+    expect(requestsTo(NOMINATIM)[0].searchParams.get('accept-language')).toBe('en');
+
+    // Photon has no Korean: a Latin query is looked up in English in Korean mode too.
+    await settled(searchPlaces('Tokyo Tower', { lang: 'ko' }));
+    expect(requestsTo(PHOTON)[1].searchParams.get('lang')).toBe('en');
+    expect(requestsTo(NOMINATIM)).toHaveLength(1);
   });
 
   it('describes Nominatim results with their source and an importance on the common scale', async () => {
@@ -261,16 +273,6 @@ describe('searchPlaces', () => {
     await expect(settled(searchPlaces('창덕궁'))).rejects.toThrow('photon offline');
   });
 
-  it('uses Nominatim alone, in turn, when results in a language Photon lacks are requested', async () => {
-    fetchMock.mockImplementation(async () => json([]));
-    await settled(searchPlaces('Tokyo', { lang: 'ko' }));
-    await settled(searchPlaces('남산 타워', { lang: 'ko' }));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(requestedUrl(0).host).toBe(NOMINATIM);
-    expect(requestedUrl(0).searchParams.get('accept-language')).toBe('ko');
-    expect(requestedUrl(1).host).toBe(NOMINATIM);
-  });
-
   it('answers a repeated query from its cache and skips blank queries', async () => {
     fetchMock.mockImplementation(async () => json(PHOTON_EIFFEL));
     const first = await searchPlaces('Louvre');
@@ -280,23 +282,23 @@ describe('searchPlaces', () => {
     expect(second).toBe(first);
   });
 
-  it('sends Nominatim at most one request per second', async () => {
-    fetchMock.mockImplementation(async () => json([]));
-    const all = Promise.all([searchPlaces('Seoul', { lang: 'ko' }), searchPlaces('Busan', { lang: 'ko' }), reverseGeocode([129.07, 35.18])]);
+  it('sends Nominatim at most one request per second, shared by search and reverse', async () => {
+    answer({ photon: { features: [] }, nominatim: [] });
+    const all = Promise.all([searchPlaces('서울역'), reverseGeocode([129.07, 35.18]), reverseGeocode([126.7, 37.45])]);
     await vi.advanceTimersByTimeAsync(900);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(requestsTo(NOMINATIM)).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(requestsTo(NOMINATIM)).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(requestsTo(NOMINATIM)).toHaveLength(3);
     await all;
   });
 
   it('rejects when aborted while waiting for its turn, and never sends that request', async () => {
     fetchMock.mockImplementation(async () => json([]));
     const controller = new AbortController();
-    const first = searchPlaces('Daejeon', { lang: 'ko' });
-    const outcome = expect(searchPlaces('Daegu', { lang: 'ko', signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    const first = reverseGeocode([127.38, 36.35]);
+    const outcome = expect(reverseGeocode([128.6, 35.87], { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
     controller.abort();
     await outcome;
     await settled(first);
@@ -325,7 +327,7 @@ describe('mergePlaces', () => {
   const remote = (name: string, lngLat: [number, number], extra: Partial<Place> = {}): Place => ({ name, label: name, lngLat, source: 'remote', ...extra });
 
   it('lists local places first and drops remote copies of them under any of their names', () => {
-    const local = searchLocalPlaces('오사카', 2);
+    const local = searchLocalPlaces('오사카', 2, 'ko');
     expect(local.map((place) => place.name)).toEqual(['오사카', '오사카 국제공항 (ITM)']);
     const castle = remote('Osaka Castle', [135.5258, 34.6873], { importance: 2 });
     const prefecture = remote('Osaka Prefecture', [135.52, 34.69], { importance: 6.5 });
@@ -379,10 +381,10 @@ describe('mergePlaces', () => {
 });
 
 describe('reverseGeocode', () => {
-  it('asks Nominatim at city level in Korean and reports the queried coordinate', async () => {
+  it('asks Nominatim at city level in the requested language and reports the queried coordinate', async () => {
     fetchMock.mockResolvedValue(json(NOMINATIM_REVERSE));
 
-    const place = await settled(reverseGeocode([126.977, 37.5796]));
+    const place = await settled(reverseGeocode([126.977, 37.5796], { lang: 'ko' }));
 
     const url = requestedUrl(0);
     expect(url.origin + url.pathname).toBe('https://nominatim.openstreetmap.org/reverse');
@@ -405,8 +407,9 @@ describe('reverseGeocode', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(nearby?.lngLat).toEqual([127.10004, 37.40004]);
 
-    await settled(reverseGeocode([127.10001, 37.40001], { lang: 'en' }));
-    expect(requestedUrl(1).searchParams.get('accept-language')).toBe('en');
+    expect(requestedUrl(0).searchParams.get('accept-language')).toBe('en');
+    await settled(reverseGeocode([127.10001, 37.40001], { lang: 'ko' }));
+    expect(requestedUrl(1).searchParams.get('accept-language')).toBe('ko');
   });
 
   it('resolves null where there is nothing to name and wraps longitudes past 180', async () => {

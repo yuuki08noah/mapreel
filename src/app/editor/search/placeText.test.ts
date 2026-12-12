@@ -42,27 +42,32 @@ describe('isRelatedQuery', () => {
 });
 
 describe('placeSubtitle', () => {
-  it('reads the country and kind of an offline place', () => {
-    expect(placeSubtitle(place({ name: '도쿄', label: '도쿄 · 일본', countryName: '일본', kind: 'city' }))).toBe('일본 · 도시');
-    expect(placeSubtitle(place({ name: '인천국제공항 (ICN)', label: '인천국제공항 (ICN) · 대한민국', kind: 'airport' }))).toBe('대한민국 · 공항');
+  it('reads the country and kind of an offline place in the interface language', () => {
+    expect(placeSubtitle(place({ name: 'Tokyo', label: 'Tokyo · Japan', countryName: 'Japan', kind: 'city' }), 'en')).toBe('Japan · City');
+    expect(placeSubtitle(place({ name: 'Incheon International Airport (ICN)', label: 'Incheon International Airport (ICN) · South Korea', kind: 'airport' }), 'en')).toBe(
+      'South Korea · Airport',
+    );
+    expect(placeSubtitle(place({ name: '도쿄', label: '도쿄 · 일본', countryName: '일본', kind: 'city' }), 'ko')).toBe('일본 · 도시');
+    expect(placeSubtitle(place({ name: '인천국제공항 (ICN)', label: '인천국제공항 (ICN) · 대한민국', kind: 'airport' }), 'ko')).toBe('대한민국 · 공항');
   });
 
   it('keeps the region that tells two places of one name apart', () => {
-    expect(placeSubtitle(place({ name: '플로렌스', label: '플로렌스 · Alabama, 미국', kind: 'city' }))).toBe('Alabama, 미국 · 도시');
+    expect(placeSubtitle(place({ name: 'Florence', label: 'Florence · Alabama, United States', kind: 'city' }), 'en')).toBe('Alabama, United States · City');
   });
 
   it('shows only the kind when the label is just the name', () => {
-    expect(placeSubtitle(place({ name: '일본', label: '일본', countryName: '일본', kind: 'country' }))).toBe('나라');
+    expect(placeSubtitle(place({ name: 'Japan', label: 'Japan', countryName: 'Japan', kind: 'country' }), 'en')).toBe('Country');
+    expect(placeSubtitle(place({ name: '일본', label: '일본', countryName: '일본', kind: 'country' }), 'ko')).toBe('나라');
   });
 
   it('takes the address of a geocoded place and skips kinds it has no word for', () => {
-    expect(placeSubtitle(place({ name: '도쿄', label: '도쿄, 지요다구, 일본', kind: 'station' }))).toBe('지요다구, 일본 · 역');
-    expect(placeSubtitle(place({ name: '테레비 도쿄', label: '테레비 도쿄, 미나토구, 일본', kind: 'commercial' }))).toBe('미나토구, 일본');
+    expect(placeSubtitle(place({ name: 'Tokyo', label: 'Tokyo, Chiyoda, Japan', kind: 'station' }), 'en')).toBe('Chiyoda, Japan · Station');
+    expect(placeSubtitle(place({ name: 'TV Tokyo', label: 'TV Tokyo, Minato, Japan', kind: 'commercial' }), 'en')).toBe('Minato, Japan');
   });
 
   it('falls back to the country, and to nothing when only the name is known', () => {
-    expect(placeSubtitle(place({ name: '파리', label: '', countryName: '프랑스' }))).toBe('프랑스');
-    expect(placeSubtitle(place({ name: '어딘가', label: '어딘가' }))).toBe('');
+    expect(placeSubtitle(place({ name: 'Paris', label: '', countryName: 'France' }), 'en')).toBe('France');
+    expect(placeSubtitle(place({ name: 'Somewhere', label: 'Somewhere' }), 'en')).toBe('');
   });
 });
 

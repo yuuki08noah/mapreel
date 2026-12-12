@@ -1,9 +1,10 @@
 // Drawing vocabulary shared by the overlay and its card designs. Lengths are CSS pixels of the canonical viewport
 // (short side 540) unless a name says otherwise; multiply by the overlay scale to draw.
 import type { Stop } from '../core/types';
+import { getLanguage, messagesFor, type Language } from '../i18n';
 import type { Context2D } from './canvasBuffer';
-import { OVERLAY_LABELS } from './fonts';
 import { distanceDecimals, formatDistance, metersToUnits } from './format';
+import { OVERLAY_MESSAGES } from './messages';
 import type { OverlayContext } from './overlay';
 
 export const INK = '#ffffff';
@@ -173,6 +174,7 @@ export interface RecapSource {
   totalDistance: number;
   units: OverlayContext['film']['settings']['units'];
   stops: readonly Stop[];
+  language: Language;
 }
 
 export function recapTitle(o: OverlayContext): string {
@@ -183,11 +185,12 @@ export function sameRecap(source: RecapSource, o: OverlayContext): boolean {
   return source.stops === o.film.stops
     && source.totalDistance === o.timeline.totalDistance
     && source.units === o.film.settings.units
-    && source.title === recapTitle(o);
+    && source.title === recapTitle(o)
+    && source.language === getLanguage();
 }
 
 export function recapSource(o: OverlayContext): RecapSource {
-  return { title: recapTitle(o), totalDistance: o.timeline.totalDistance, units: o.film.settings.units, stops: o.film.stops };
+  return { title: recapTitle(o), totalDistance: o.timeline.totalDistance, units: o.film.settings.units, stops: o.film.stops, language: getLanguage() };
 }
 
 export interface RecapFigure {
@@ -199,12 +202,13 @@ export interface RecapFigure {
 /** The trip in numbers: distance, places, and countries when any stop knows its country. */
 export function recapFigures(o: OverlayContext): RecapFigure[] {
   const { units } = o.film.settings;
+  const labels = messagesFor(OVERLAY_MESSAGES);
   const totalInUnits = metersToUnits(o.timeline.totalDistance, units);
   const figures: RecapFigure[] = [
-    { value: formatDistance(totalInUnits, distanceDecimals(totalInUnits)), suffix: units, label: OVERLAY_LABELS.distance },
-    { value: String(o.film.stops.length), suffix: '', label: OVERLAY_LABELS.stops },
+    { value: formatDistance(totalInUnits, distanceDecimals(totalInUnits)), suffix: units, label: labels.distance },
+    { value: String(o.film.stops.length), suffix: '', label: labels.stops },
   ];
   const countryCount = countCountries(o.film.stops);
-  if (countryCount > 0) figures.push({ value: String(countryCount), suffix: '', label: OVERLAY_LABELS.countries });
+  if (countryCount > 0) figures.push({ value: String(countryCount), suffix: '', label: labels.countries });
   return figures;
 }

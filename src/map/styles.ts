@@ -2,6 +2,7 @@ import type {
   ColorReliefLayerSpecification,
   ExpressionSpecification,
   HillshadeLayerSpecification,
+  LineLayerSpecification,
   SkySpecification,
   SourceSpecification,
   StyleSpecification,
@@ -30,7 +31,18 @@ export const TERRAIN_SOURCE = 'terrain-dem';
 export const HILLSHADE_SOURCE = 'hillshade-dem';
 export const TERRAIN_EXAGGERATION = 1.3;
 
+export interface AtlasPalette {
+  ocean: string;
+  shallows: string | null;
+  land: string;
+  border: string;
+  coast: string;
+  countryLabel: string;
+  cityLabel: string;
+}
+
 export interface StylePalette {
+  atlas: AtlasPalette | null;
   /** Colour behind the globe and of the halo around it, 0..1 sRGB. */
   space: readonly [number, number, number];
   glow: readonly [number, number, number];
@@ -96,16 +108,17 @@ export const CLASSIC = {
   border: '#cdc3b1',
   coast: '#9db9c9',
   countryLabel: '#857b6a',
+  cityLabel: '#5f574b',
 };
 
-/** Layers of the classic style that other code places layers next to or restyles. */
+/** Shared anchors for the atlas basemaps and their close-up detail. */
 export const CLASSIC_LAYER = {
   borders: 'country-borders',
   coastline: 'coastline',
   labels: 'country-labels',
 } as const;
 
-/** Close-up layers of the classic style, see classicDetail.ts. Tiles are requested from the minimum zoom on, half a level before anything of them shows. */
+/** Detail tiles are requested half a zoom level before their layers appear. */
 export const CLASSIC_DETAIL_SOURCE = 'classic-detail';
 export const CLASSIC_DETAIL_MIN_ZOOM = 4.5;
 
@@ -160,6 +173,7 @@ const HEIGHT_TINT: StylePalette['relief'] = {
 
 const PALETTES: Record<MapStyleId, StylePalette> = {
   classic: {
+    atlas: CLASSIC,
     space: [0.035, 0.055, 0.13],
     glow: [0.5, 0.78, 1],
     label: { color: DARK_INK, halo: '#ffffff' },
@@ -171,26 +185,45 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     sky: DAY_SKY,
   },
   light: {
+    atlas: {
+      ocean: '#dce6eb',
+      shallows: null,
+      land: '#f0f0ec',
+      border: '#c5cbc9',
+      coast: '#b5c6cd',
+      countryLabel: '#6f797c',
+      cityLabel: '#505c62',
+    },
     space: [0.035, 0.055, 0.13],
     glow: [0.5, 0.78, 1],
     label: { color: DARK_INK, halo: '#ffffff' },
     casing: SOFT_SHADOW_CASING,
-    visitedOpacity: 0.42,
+    visitedOpacity: 0.22,
     visitedFade: VISITED_FADE,
-    relief: hillshade('#6b7280', '#ffffff', '#8b93a1', 0.3),
+    relief: null,
     sky: DAY_SKY,
   },
   dark: {
-    space: [0.012, 0.016, 0.03],
-    glow: [0.2, 0.4, 0.68],
-    label: { color: '#ffffff', halo: '#0b0e14' },
+    atlas: {
+      ocean: '#0c1722',
+      shallows: null,
+      land: '#232a32',
+      border: '#3a444e',
+      coast: '#334550',
+      countryLabel: '#a7b1bb',
+      cityLabel: '#c0c9d1',
+    },
+    space: [0.012, 0.018, 0.03],
+    glow: [0.25, 0.4, 0.56],
+    label: { color: '#edf0f3', halo: '#101821' },
     casing: { color: null, opacity: 0.3, blur: 5, extraWidth: 8 },
-    visitedOpacity: 0.28,
+    visitedOpacity: 0.18,
     visitedFade: VISITED_FADE,
-    relief: hillshade('#000000', '#5a6478', '#101318', 0.4),
+    relief: null,
     sky: NIGHT_SKY,
   },
   liberty: {
+    atlas: null,
     space: [0.035, 0.055, 0.13],
     glow: [0.5, 0.78, 1],
     label: { color: DARK_INK, halo: '#ffffff' },
@@ -201,6 +234,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     sky: DAY_SKY,
   },
   satellite: {
+    atlas: null,
     space: [0.008, 0.012, 0.024],
     glow: [0.42, 0.7, 1],
     label: { color: '#ffffff', halo: 'rgba(6, 10, 18, 0.85)' },
@@ -211,6 +245,7 @@ const PALETTES: Record<MapStyleId, StylePalette> = {
     sky: DAY_SKY,
   },
   outdoor: {
+    atlas: null,
     space: [0.035, 0.055, 0.13],
     glow: [0.5, 0.78, 1],
     label: { color: DARK_INK, halo: '#ffffff' },
@@ -236,10 +271,10 @@ export function elevationSources(): Record<string, SourceSpecification> {
   return { [TERRAIN_SOURCE]: dem(), [HILLSHADE_SOURCE]: dem() };
 }
 
-function classicStyle(atlas: CountryAtlas): StyleSpecification {
+function atlasStyle(atlas: CountryAtlas, colors: AtlasPalette): StyleSpecification {
   return {
     version: 8,
-    name: 'Mapreel Classic',
+    name: 'Mapreel Atlas',
     glyphs: GLYPHS_URL,
     sources: {
       [COUNTRIES_SOURCE]: { type: 'geojson', data: atlas.shapes, attribution: 'Natural Earth' },
@@ -248,33 +283,33 @@ function classicStyle(atlas: CountryAtlas): StyleSpecification {
       'country-labels': { type: 'geojson', data: atlas.labels },
     },
     layers: [
-      { id: 'ocean', type: 'background', paint: { 'background-color': CLASSIC.ocean } },
-      {
+      { id: 'ocean', type: 'background', paint: { 'background-color': colors.ocean } },
+      ...(colors.shallows ? [{
         id: 'shallows',
         type: 'line',
         source: 'country-coast',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: {
-          'line-color': CLASSIC.shallows,
+          'line-color': colors.shallows,
           'line-width': ['interpolate', ['exponential', 1.6], ['zoom'], 0, 3, 4, 10, 8, 26],
           'line-blur': ['interpolate', ['exponential', 1.6], ['zoom'], 0, 3, 4, 9, 8, 22],
           'line-opacity': 0.85,
         },
-      },
-      { id: 'country-land', type: 'fill', source: COUNTRIES_SOURCE, paint: { 'fill-color': CLASSIC.land } },
+      } satisfies LineLayerSpecification] : []),
+      { id: 'country-land', type: 'fill', source: COUNTRIES_SOURCE, paint: { 'fill-color': colors.land } },
       {
         id: CLASSIC_LAYER.borders,
         type: 'line',
         source: 'country-borders',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': CLASSIC.border, 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 4, 0.9, 8, 1.6] },
+        paint: { 'line-color': colors.border, 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 4, 0.9, 8, colors.shallows ? 1.6 : 1] },
       },
       {
         id: CLASSIC_LAYER.coastline,
         type: 'line',
         source: 'country-coast',
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': CLASSIC.coast, 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 4, 0.8, 8, 1.3] },
+        paint: { 'line-color': colors.coast, 'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.5, 4, 0.8, 8, colors.shallows ? 1.3 : 0.9] },
       },
       {
         id: CLASSIC_LAYER.labels,
@@ -290,7 +325,7 @@ function classicStyle(atlas: CountryAtlas): StyleSpecification {
           'text-padding': 6,
           'symbol-sort-key': ['get', 'priority'],
         },
-        paint: { 'text-color': CLASSIC.countryLabel, 'text-halo-color': CLASSIC.land, 'text-halo-width': 1.2 },
+        paint: { 'text-color': colors.countryLabel, 'text-halo-color': colors.land, 'text-halo-width': 1.2 },
       },
     ],
   };
@@ -408,20 +443,17 @@ function waterLayerId(style: StyleSpecification): string | null {
   return null;
 }
 
-const OPENFREEMAP_NAME: Partial<Record<MapStyleId, string>> = { light: 'positron', dark: 'dark', liberty: 'liberty', outdoor: 'liberty' };
-
 /** Builds or downloads the basemap for a style id. Rejects when a remote style cannot be fetched. */
 export async function loadBaseStyle(id: MapStyleId): Promise<BaseStyle> {
   const palette = PALETTES[id];
-  if (id === 'classic') {
+  if (palette.atlas) {
     const atlas = await loadCountryAtlas();
-    return { id, style: classicStyle(atlas), palette, countryFillBeforeId: CLASSIC_LAYER.borders, reliefBeforeId: CLASSIC_LAYER.borders, reliefAlwaysOn: false, atlas };
+    return { id, style: atlasStyle(atlas, palette.atlas), palette, countryFillBeforeId: CLASSIC_LAYER.borders, reliefBeforeId: CLASSIC_LAYER.borders, reliefAlwaysOn: false, atlas };
   }
   if (id === 'satellite') {
     return { id, style: satelliteStyle(), palette, countryFillBeforeId: null, reliefBeforeId: null, reliefAlwaysOn: false, atlas: null };
   }
-  const style = await fetchOpenFreeMapStyle(OPENFREEMAP_NAME[id] ?? 'liberty');
+  const style = await fetchOpenFreeMapStyle('liberty');
   const water = waterLayerId(style);
-  const fillsCountries = id === 'light' || id === 'dark';
-  return { id, style, palette, countryFillBeforeId: fillsCountries ? water : null, reliefBeforeId: water, reliefAlwaysOn: id === 'outdoor', atlas: null };
+  return { id, style, palette, countryFillBeforeId: null, reliefBeforeId: water, reliefAlwaysOn: id === 'outdoor', atlas: null };
 }

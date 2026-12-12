@@ -109,7 +109,7 @@ describe('timeline choreography', () => {
     film.stops[0]!.pause = 2.6;
     film.legs[0]!.duration = 7;
     const normal = buildTimeline(film, viewport);
-    expect(normal.segments[0]!.end).toBe(2.5);
+    expect(normal.segments[0]!.end).toBe(1.8);
     expect(normal.segments[1]!.end - normal.segments[1]!.start).toBeCloseTo(2.6);
     expect(moveSegment(normal).end - moveSegment(normal).start).toBe(7);
     film.settings.pace = 0.5;
@@ -130,16 +130,16 @@ describe('timeline choreography', () => {
       const segment = moveSegment(buildTimeline(film, viewport));
       return segment.end - segment.start;
     });
-    expect(durations[0]).toBeGreaterThan(2.5);
-    expect(durations[0]).toBeLessThan(3.8);
+    expect(durations[0]).toBeGreaterThan(1.8);
+    expect(durations[0]).toBeLessThan(2.8);
     expect(durations[1]).toBeGreaterThan(durations[0]!);
-    expect(durations[1]).toBeLessThan(6);
+    expect(durations[1]).toBeLessThan(4.2);
     expect(durations[2]).toBeGreaterThan(durations[1]!);
-    expect(durations[2]).toBeLessThan(9);
+    expect(durations[2]).toBeLessThan(6);
     const film = makeFilm([[0, 0]]);
     film.stops[0]!.photoIds = ['a', 'b', 'c', 'd', 'e'];
     const hold = buildTimeline(film, viewport).segments[1]!;
-    expect(hold.end - hold.start).toBe(4);
+    expect(hold.end - hold.start).toBe(3);
   });
 
   it('measures geometry and uses arc length rather than vertex index', () => {

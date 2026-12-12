@@ -3,7 +3,7 @@
 export type LngLat = [lng: number, lat: number];
 
 /** How a leg travels; decides the routing service and the default vehicle. */
-export type TravelMode = 'flight' | 'drive' | 'bike' | 'walk' | 'train' | 'sea' | 'line';
+export type TravelMode = 'flight' | 'drive' | 'bus' | 'bike' | 'walk' | 'train' | 'sea' | 'line';
 
 /** What moves along a leg. `none` draws only the line. */
 export type Vehicle =
@@ -48,6 +48,8 @@ export interface Leg {
   drawn?: boolean;
   /** Geometry is a straight-line stand-in because routing found no path; the editor offers a retry. */
   fallback?: boolean;
+  /** ROUTE_VERSION of the routing that made the geometry; absent on legs routed by older builds and on tracks imported from a file. */
+  routeVersion?: number;
 }
 
 export type MapStyleId = 'classic' | 'light' | 'dark' | 'liberty' | 'satellite' | 'outdoor';

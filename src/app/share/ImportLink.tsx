@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
+import { localizedMessage, useLanguage } from '../../i18n';
 import { navigate, routeHref } from '../router';
-import { FilmLinkError } from './filmLink';
+import { filmLinkErrors, shareMessages } from './messages';
 import { importFilmLink } from './shareFilm';
 
 /** The page behind a link backup: stores the film the link carries, then moves into the editor in its place. */
 export function ImportLink({ payload }: { payload: string }) {
-  const [failure, setFailure] = useState<string | null>(null);
+  const language = useLanguage();
+  const copy = shareMessages[language];
+  // Wrapped so a null failure stays distinguishable from a thrown null.
+  const [failure, setFailure] = useState<{ error: unknown } | null>(null);
 
   useEffect(() => {
     let current = true;
@@ -16,7 +20,7 @@ export function ImportLink({ payload }: { payload: string }) {
       },
       (error: unknown) => {
         console.error('Could not open the film link', error);
-        if (current) setFailure(error instanceof FilmLinkError ? error.message : '영상을 저장하지 못했어요. 브라우저 저장 공간을 확인해 주세요');
+        if (current) setFailure({ error });
       },
     );
     return () => {
@@ -24,12 +28,12 @@ export function ImportLink({ payload }: { payload: string }) {
     };
   }, [payload]);
 
-  if (failure === null) return <div className="app-loading" role="status" aria-label="링크에서 영상을 불러오는 중" />;
+  if (failure === null) return <div className="app-loading" role="status" aria-label={copy.openingLink} />;
   return (
     <main className="app-failure" role="alert">
-      <h1>링크를 열 수 없어요</h1>
-      <p>{failure}</p>
-      <a href={routeHref({ name: 'library' })}>영상 목록으로 가기</a>
+      <h1>{copy.cannotOpenLink}</h1>
+      <p>{localizedMessage(failure.error, filmLinkErrors.saveFailed, language)}</p>
+      <a href={routeHref({ name: 'library' })}>{copy.goToLibrary}</a>
     </main>
   );
 }

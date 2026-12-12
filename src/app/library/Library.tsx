@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { Film } from '../../core/types';
+import { localizedMessage, useLanguage, useMessages, type Language } from '../../i18n';
 import { deleteFilm, listFilms, saveFilm } from '../../storage/db';
 import { readStorageUsage, requestPersistentStorage, type StorageUsage } from '../../storage/quota';
 import { formatBytes, sanitizeFileName } from '../panels/format';
@@ -8,13 +9,14 @@ import { preloadEditor } from '../preload';
 import { navigate, routeHref } from '../router';
 import { forgetLastFilm, readLastFilm, rememberLastFilm } from '../safety/lastFilm';
 import { SafetyBanner } from '../safety/SafetyBanner';
-import { LINK_OMITS_MEDIA, prepareFilmLink } from '../share/shareFilm';
-import { useFilmLinkShare } from '../share/useFilmLinkShare';
+import { prepareFilmLink } from '../share/shareFilm';
+import { linkShareMessage, useFilmLinkShare, type LinkShareOutcome } from '../share/useFilmLinkShare';
 import { Snackbar } from '../Snackbar';
 import { forgetFilm, recoverDrafts, useEditor, whenSaved, withAutoName } from '../store';
-import { Button, Icon, IconButton } from '../ui';
+import { Button, Icon, IconButton, LanguageSwitch } from '../ui';
 import { applyUpdate, useUpdateReady } from './appUpdate';
-import { relativeTime } from './relativeTime';
+import { importFailedMessage, libraryMessages } from './messages';
+import { exactTime, relativeTime } from './relativeTime';
 import { RouteSketch } from './RouteSketch';
 import './library.css';
 
@@ -28,12 +30,19 @@ const BACKUP_FILE_FILTER = navigator.maxTouchPoints > 0 ? undefined : '.mapreel'
 /** Gzip streams and file packing are only needed once a film is exported or brought in. */
 const loadBackup = () => import('../../storage/backup');
 
+type LibraryMessages = (typeof libraryMessages)['en'];
+
 interface Notice {
-  message: string;
+  /** Worked out at render time, so a notice on screen follows a language switch. */
+  message: (language: Language) => string;
   tone?: 'danger';
   undo?: () => void;
   /** Runs when the notice goes away without being undone (the deferred, irreversible part of the action). */
   finalize?: () => void;
+}
+
+function say(pick: (copy: LibraryMessages) => string): Notice['message'] {
+  return (language) => pick(libraryMessages[language]);
 }
 
 function byRecency(first: Film, second: Film): number {
@@ -49,8 +58,6 @@ function saveBlobAs(blob: Blob, fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_LIFETIME_MS);
 }
 
-const dateFormat = new Intl.DateTimeFormat('ko', { dateStyle: 'medium', timeStyle: 'short' });
-
 /** Keeps the remembered film pointing at one that exists, since the landing page offers it without being able to check.
  *  With none remembered (or the remembered one gone) the most recently edited film takes its place. */
 function reconcileLastFilm(films: Film[]): void {
@@ -63,23 +70,31 @@ function reconcileLastFilm(films: Film[]): void {
   if (resumable) rememberLastFilm(resumable);
 }
 
+function SavedTime({ timestamp, language }: { timestamp: number; language: Language }) {
+  return (
+    <time dateTime={new Date(timestamp).toISOString()} title={exactTime(timestamp, language)}>
+      {relativeTime(timestamp, Date.now(), language)}
+    </time>
+  );
+}
+
 /** The film to pick up again, set apart above the list so returning users see at once that their work is still here. */
 const ResumeCard = memo(function ResumeCard({ film }: { film: Film }) {
+  const language = useLanguage();
+  const copy = libraryMessages[language];
   return (
     <section className="resume" aria-labelledby="resume-heading">
       <a className="resume__open" href={routeHref({ name: 'editor', filmId: film.id })} onPointerEnter={preloadEditor} onFocus={preloadEditor}>
         <RouteSketch film={film} />
         <span className="resume__body">
           <span className="resume__eyebrow" id="resume-heading">
-            이어서 만들기
+            {copy.continueEditing}
           </span>
           <span className="resume__name">{film.name}</span>
           <span className="resume__meta">
-            {film.stops.length > 0 ? `장소 ${film.stops.length}곳` : '장소 없음'} ·{' '}
-            <time dateTime={new Date(film.updatedAt).toISOString()} title={dateFormat.format(film.updatedAt)}>
-              {relativeTime(film.updatedAt)}
-            </time>{' '}
-            저장
+            {copy.stopCount(film.stops.length)} · {copy.savedBefore}
+            <SavedTime timestamp={film.updatedAt} language={language} />
+            {copy.savedAfter}
           </span>
         </span>
         <Icon name="chevron" size={20} className="resume__go" />
@@ -98,6 +113,8 @@ interface FilmCardProps {
 }
 
 const FilmCard = memo(function FilmCard({ film, exporting, onPatch, onShare, onExport, onDelete }: FilmCardProps) {
+  const language = useLanguage();
+  const copy = libraryMessages[language];
   const stopCount = film.stops.length;
   return (
     <li className="film-card" data-pinned={film.pinned || undefined}>
@@ -108,31 +125,31 @@ const FilmCard = memo(function FilmCard({ film, exporting, onPatch, onShare, onE
           <span>{film.name}</span>
         </span>
         <span className="film-card__meta">
-          <span>{stopCount > 0 ? `장소 ${stopCount}곳` : '장소 없음'}</span>
-          <time dateTime={new Date(film.updatedAt).toISOString()} title={dateFormat.format(film.updatedAt)}>
-            {relativeTime(film.updatedAt)}
-          </time>
+          <span>{copy.stopCount(stopCount)}</span>
+          <SavedTime timestamp={film.updatedAt} language={language} />
         </span>
       </a>
       <div className="film-card__actions">
         {film.archived ? null : (
           <IconButton
-            label={film.pinned ? '고정 해제' : '맨 위에 고정'}
+            label={film.pinned ? copy.unpin : copy.pin}
             icon="pin"
             aria-pressed={film.pinned}
             onClick={() => onPatch(film, { pinned: !film.pinned })}
           />
         )}
-        <IconButton label={`링크 복사 (${LINK_OMITS_MEDIA})`} icon="link" disabled={stopCount === 0} onClick={() => onShare(film)} />
-        <IconButton label="파일로 내보내기" icon="download" disabled={exporting} onClick={() => onExport(film)} />
-        <IconButton label={film.archived ? '보관함에서 꺼내기' : '보관'} icon="archive" onClick={() => onPatch(film, { archived: !film.archived })} />
-        <IconButton label="삭제" icon="trash" onClick={() => onDelete(film)} />
+        <IconButton label={copy.copyLink} icon="link" disabled={stopCount === 0} onClick={() => onShare(film)} />
+        <IconButton label={copy.exportFile} icon="download" disabled={exporting} onClick={() => onExport(film)} />
+        <IconButton label={film.archived ? copy.unarchive : copy.archive} icon="archive" onClick={() => onPatch(film, { archived: !film.archived })} />
+        <IconButton label={copy.delete} icon="trash" onClick={() => onDelete(film)} />
       </div>
     </li>
   );
 });
 
 export function Library() {
+  const language = useLanguage();
+  const copy = useMessages(libraryMessages);
   const [films, setFilms] = useState<Film[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -211,11 +228,11 @@ export function Library() {
       replaceFilm(next);
       saveFilm(next).catch(() => {
         replaceFilm(film);
-        showNotice({ message: '변경을 저장하지 못했어요', tone: 'danger' });
+        showNotice({ message: say((messages) => messages.saveChangeFailed), tone: 'danger' });
       });
       if (patch.archived === undefined) return;
       showNotice({
-        message: patch.archived ? `'${film.name}' 영상을 보관했어요` : `'${film.name}' 영상을 꺼냈어요`,
+        message: say((messages) => (patch.archived ? messages.archived(film.name) : messages.unarchived(film.name))),
         undo: () => {
           replaceFilm(film);
           void saveFilm(film);
@@ -229,7 +246,7 @@ export function Library() {
     (film) => {
       setFilms((list) => list?.filter((candidate) => candidate.id !== film.id) ?? null);
       showNotice({
-        message: `'${film.name}' 영상을 삭제했어요`,
+        message: say((messages) => messages.deleted(film.name)),
         undo: () => setFilms((list) => (list ? [...list, film] : list)),
         finalize: () => {
           // deleteFilm removes the film first and its media after, so a failure here never leaves a film without its photos.
@@ -241,7 +258,7 @@ export function Library() {
             (error: unknown) => {
               console.error('Could not delete film', error);
               setFilms((list) => (list && !list.some((candidate) => candidate.id === film.id) ? [...list, film] : list));
-              showNotice({ message: `'${film.name}' 영상을 삭제하지 못했어요`, tone: 'danger' });
+              showNotice({ message: say((messages) => messages.deleteFailed(film.name)), tone: 'danger' });
             },
           );
         },
@@ -257,11 +274,11 @@ export function Library() {
         .then(async ({ BACKUP_FILE_EXTENSION, exportFilmBackup }) => {
           const fileName = `${sanitizeFileName(film.name)}${BACKUP_FILE_EXTENSION}`;
           saveBlobAs(await exportFilmBackup(film.id), fileName);
-          showNotice({ message: `'${fileName}' 파일로 내보냈어요` });
+          showNotice({ message: say((messages) => messages.exported(fileName)) });
         })
         .catch((error: unknown) => {
           console.error('Could not export film', error);
-          showNotice({ message: `'${film.name}' 영상을 내보내지 못했어요`, tone: 'danger' });
+          showNotice({ message: say((messages) => messages.exportFailed(film.name)), tone: 'danger' });
         })
         .finally(() => setExportingId(null));
     },
@@ -276,21 +293,21 @@ export function Library() {
       if (!file) return;
       setImporting(true);
       loadBackup()
-        .then(async ({ BackupFileError, importFilmBackup }) => {
+        .then(async ({ importFilmBackup }) => {
           try {
             const film = await importFilmBackup(file);
             setFilms((list) => (list ? [film, ...list] : list));
             refreshStorage();
             requestPersistentStorage();
-            showNotice({ message: `'${film.name}' 영상을 불러왔어요` });
+            showNotice({ message: say((messages) => messages.imported(film.name)) });
           } catch (error) {
             console.error('Could not import film file', error);
-            showNotice({ message: error instanceof BackupFileError ? error.message : '파일을 불러오지 못했어요', tone: 'danger' });
+            showNotice({ message: (shownLanguage) => localizedMessage(error, importFailedMessage, shownLanguage), tone: 'danger' });
           }
         })
         .catch((error: unknown) => {
           console.error('Could not load the film file reader', error);
-          showNotice({ message: '파일을 불러오지 못했어요', tone: 'danger' });
+          showNotice({ message: (shownLanguage) => importFailedMessage[shownLanguage], tone: 'danger' });
         })
         .finally(() => setImporting(false));
     },
@@ -311,12 +328,15 @@ export function Library() {
         (error: unknown) => {
           console.error('Could not create film', error);
           setCreating(false);
-          showNotice({ message: '새 영상을 만들지 못했어요', tone: 'danger' });
+          showNotice({ message: say((messages) => messages.createFailed), tone: 'danger' });
         },
       );
   }, [showNotice]);
 
-  const notifyLink = useCallback((message: string) => showNotice({ message }), [showNotice]);
+  const notifyLink = useCallback(
+    (_message: string, outcome: LinkShareOutcome) => showNotice({ message: (shownLanguage) => linkShareMessage(outcome, shownLanguage) }),
+    [showNotice],
+  );
   const linkBackup = useFilmLinkShare(notifyLink);
 
   useEffect(() => {
@@ -339,7 +359,7 @@ export function Library() {
 
   const importButton = (
     <Button icon="upload" loading={importing} onClick={() => backupInputRef.current?.click()}>
-      파일 불러오기
+      <span className="library__import-label">{copy.importFile}</span>
     </Button>
   );
   const renderCard = (film: Film) => (
@@ -361,9 +381,11 @@ export function Library() {
           Mapreel
         </a>
         <div className="library__actions">
+          <LanguageSwitch />
           {films !== null && films.length > 0 ? importButton : null}
           <Button variant="primary" onClick={createFilm} loading={creating} onPointerEnter={preloadEditor}>
-            <Icon name="plus" size={16} />새 영상
+            <Icon name="plus" size={16} />
+            {copy.newVideo}
           </Button>
         </div>
       </header>
@@ -373,37 +395,36 @@ export function Library() {
       <main className="library__main">
         {loadFailed ? (
           <div className="library__empty" role="alert">
-            <h1>영상 목록을 불러오지 못했어요</h1>
-            <p>브라우저 저장소를 읽을 수 없어요. 잠시 뒤에 다시 시도해 주세요.</p>
-            <Button onClick={load}>다시 시도</Button>
+            <h1>{copy.loadFailedTitle}</h1>
+            <p>{copy.loadFailedText}</p>
+            <Button onClick={load}>{copy.retry}</Button>
           </div>
         ) : films === null ? null : films.length === 0 ? (
           <div className="library__empty">
-            <h1>아직 만든 영상이 없어요</h1>
-            <p>장소를 두 곳 이상 고르면 지도 위에 경로가 그려져요. 완성한 영상은 MP4 파일로 내려받을 수 있어요.</p>
+            <h1>{copy.emptyTitle}</h1>
+            <p>{copy.emptyText}</p>
             <div className="library__actions">
               <Button variant="primary" onClick={createFilm} loading={creating}>
-                <Icon name="plus" size={16} />새 영상
+                <Icon name="plus" size={16} />
+                {copy.newVideo}
               </Button>
               {importButton}
             </div>
-            <p className="library__lost">
-              만들던 영상이 안 보이나요? 다른 앱 안에서 열었거나 브라우저 데이터가 지워지면 목록이 비어요. 백업해 둔 링크를 열거나 파일을 불러오세요.
-            </p>
+            <p className="library__lost">{copy.lostHint}</p>
           </div>
         ) : (
           <>
             {resumeFilm ? <ResumeCard film={resumeFilm} /> : null}
             <h1 className="library__title">
-              내 영상 <span className="library__count">{active.length}</span>
+              {copy.myVideos} <span className="library__count">{active.length}</span>
             </h1>
-            {active.length > 0 ? <ul className="library__grid">{active.map(renderCard)}</ul> : <p className="library__hint">모든 영상이 보관함에 있어요.</p>}
+            {active.length > 0 ? <ul className="library__grid">{active.map(renderCard)}</ul> : <p className="library__hint">{copy.allArchived}</p>}
 
             {archived.length > 0 ? (
               <section className="library__archived">
                 <button type="button" className="library__disclosure" aria-expanded={archivedOpen} onClick={() => setArchivedOpen((open) => !open)}>
                   <Icon name="chevron" size={16} />
-                  보관한 영상 {archived.length}개
+                  {copy.archivedCount(archived.length)}
                 </button>
                 {archivedOpen ? <ul className="library__grid">{archived.map(renderCard)}</ul> : null}
               </section>
@@ -414,27 +435,23 @@ export function Library() {
 
       {films !== null ? (
         <footer className="library__footer">
-          <p>영상과 사진은 이 브라우저에만 저장돼요. 브라우저 데이터를 지우거나 오래 열지 않으면 사라질 수 있으니 링크나 파일로 백업해 두세요.</p>
-          {storage ? (
-            <p className="library__storage">
-              저장 공간 {formatBytes(storage.usedBytes)} 사용 · {formatBytes(storage.freeBytes)} 남음
-            </p>
-          ) : null}
-          <p className="library__storage">버전 {__APP_VERSION__}</p>
+          <p>{copy.storageNote}</p>
+          {storage ? <p className="library__storage">{copy.storageUsage(formatBytes(storage.usedBytes), formatBytes(storage.freeBytes))}</p> : null}
+          <p className="library__storage">{copy.version(__APP_VERSION__)}</p>
         </footer>
       ) : null}
 
       {linkBackup.fallback}
       {notice ? (
         <Snackbar
-          message={notice.message}
+          message={notice.message(language)}
           tone={notice.tone}
-          actionLabel={notice.undo ? '되돌리기' : undefined}
+          actionLabel={notice.undo ? copy.undo : undefined}
           onAction={undoNotice}
           onDismiss={() => showNotice(null)}
         />
       ) : updateReady && !updateDismissed ? (
-        <Snackbar message="새 버전이 있어요" actionLabel="새로고침" onAction={applyUpdate} onDismiss={() => setUpdateDismissed(true)} />
+        <Snackbar message={copy.updateReady} actionLabel={copy.reload} onAction={applyUpdate} onDismiss={() => setUpdateDismissed(true)} />
       ) : null}
     </div>
   );

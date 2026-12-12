@@ -1,9 +1,11 @@
 import { memo, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { uid } from '../../core/defaults';
 import type { PhotoRecord } from '../../core/types';
+import { useMessages } from '../../i18n';
 import { prepareStoredImage } from '../../services/importers';
 import { useEditor } from '../store';
 import { Icon, IconButton } from '../ui';
+import { editorMessages } from './messages';
 import { thumbUrl } from './thumbs';
 
 /** Full-size decodes held in memory at once. */
@@ -38,6 +40,7 @@ interface StopPhotosProps {
 
 /** A stop's photos in showing order. Pick one to move it or take it off; the first is the one on the map. */
 export const StopPhotos = memo(function StopPhotos({ stopIndex, stopName, photoIds, photos }: StopPhotosProps) {
+  const t = useMessages(editorMessages);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const focusAfterMove = useRef<string | null>(null);
@@ -74,7 +77,7 @@ export const StopPhotos = memo(function StopPhotos({ stopIndex, stopName, photoI
   };
 
   return (
-    <div className="stop-photos" role="group" aria-label={`${stopName} 사진`}>
+    <div className="stop-photos" role="group" aria-label={t.stopPhotos(stopName)}>
       <ul className="stop-photos__list" ref={listRef} onKeyDown={onKeyDown}>
         {photoIds.map((photoId, index) => {
           const photo: PhotoRecord | undefined = photos[photoId];
@@ -85,8 +88,9 @@ export const StopPhotos = memo(function StopPhotos({ stopIndex, stopName, photoI
                 className="stop-photos__thumb"
                 data-photo-id={photoId}
                 aria-pressed={photoId === selectedId}
-                aria-label={`사진 ${index + 1}${index === 0 ? ', 지도에 보이는 사진' : ''}`}
-                title="눌러서 순서를 바꾸거나 빼요 (Alt+←→, Delete)"
+                aria-label={t.photoLabel(index + 1, index === 0)}
+                title={t.photoTitle}
+                data-map-badge={index === 0 ? t.photoOnMapBadge : undefined}
                 onClick={() => setSelectedId(photoId === selectedId ? null : photoId)}
               >
                 {photo ? <img src={thumbUrl(photo)} alt="" width={44} height={44} decoding="async" draggable={false} /> : <Icon name="photo" size={16} />}
@@ -100,9 +104,9 @@ export const StopPhotos = memo(function StopPhotos({ stopIndex, stopName, photoI
           <span className="stop-photos__position">
             {selectedIndex + 1}/{photoIds.length}
           </span>
-          <IconButton label="앞으로 옮기기" icon="back" disabled={selectedIndex === 0} onClick={() => move(selectedIndex, selectedIndex - 1)} />
-          <IconButton label="뒤로 옮기기" icon="chevron" disabled={selectedIndex === photoIds.length - 1} onClick={() => move(selectedIndex, selectedIndex + 1)} />
-          <IconButton label="사진 빼기" icon="trash" onClick={() => remove(selectedIndex)} />
+          <IconButton label={t.movePhotoEarlier} icon="back" disabled={selectedIndex === 0} onClick={() => move(selectedIndex, selectedIndex - 1)} />
+          <IconButton label={t.movePhotoLater} icon="chevron" disabled={selectedIndex === photoIds.length - 1} onClick={() => move(selectedIndex, selectedIndex + 1)} />
+          <IconButton label={t.removePhoto} icon="trash" onClick={() => remove(selectedIndex)} />
         </div>
       ) : null}
     </div>

@@ -181,13 +181,13 @@ describe('stopsFromGeoJson', () => {
   it('refuses a track with more points than it can process smoothly', () => {
     const sharedPosition = [127, 37];
     const oversized = new Array<number[]>(500_001).fill(sharedPosition);
-    expect(() => stopsFromGeoJson({ type: 'LineString', coordinates: oversized })).toThrow('경로가 너무 깁니다');
-    expect(() => stopsFromGeoJson({ type: 'MultiLineString', coordinates: [oversized.slice(0, 250_001), oversized.slice(0, 250_000)] })).toThrow('경로가 너무 깁니다');
+    expect(() => stopsFromGeoJson({ type: 'LineString', coordinates: oversized })).toThrow('This route is too long');
+    expect(() => stopsFromGeoJson({ type: 'MultiLineString', coordinates: [oversized.slice(0, 250_001), oversized.slice(0, 250_000)] })).toThrow('This route is too long');
   });
 
   it('accepts a file at the waypoint limit and refuses one past it', () => {
     const positions = Array.from({ length: 1001 }, (_, index): LngLat => [index * 0.01, 10]);
     expect(stopsFromGeoJson({ type: 'MultiPoint', coordinates: positions.slice(0, 1000) }).stops).toHaveLength(1000);
-    expect(() => stopsFromGeoJson({ type: 'MultiPoint', coordinates: positions })).toThrow('지점이 너무 많습니다');
+    expect(() => stopsFromGeoJson({ type: 'MultiPoint', coordinates: positions })).toThrow('too many points');
   });
 });

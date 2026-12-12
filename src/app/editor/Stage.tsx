@@ -3,6 +3,7 @@ import { canonicalViewport } from '../../core/defaults';
 import { fitBounds, latitudeFromMercator, mercatorY, unwrapLongitude } from '../../core/geo';
 import { buildTimeline, frameAt, overviewFrame, type FrameState, type Timeline } from '../../core/timeline';
 import type { Film, FilmSettings, Leg, LngLat, Stop, Viewport } from '../../core/types';
+import { getLanguage, useLanguage } from '../../i18n';
 import { MapScene } from '../../map/scene';
 import { photoDateRange, type DateRange } from '../../render/dateRange';
 import { loadOverlayFonts } from '../../render/fonts';
@@ -12,6 +13,7 @@ import { photoBitmap } from '../../storage/db';
 import { editorSession, useEditor } from '../store';
 import { Button } from '../ui';
 import { DrawBar, DrawingLayer, useLegDrawing } from './drawing';
+import { editorMessages } from './messages';
 import { StopHandles } from './StopHandles';
 import { Transport, type TransportHandle } from './Transport';
 
@@ -121,6 +123,8 @@ function legFrame(overview: FrameState, film: Film, legIndex: number, viewport: 
 }
 
 export function Stage() {
+  const language = useLanguage();
+  const t = editorMessages[language];
   const film = useEditor((state) => state.film);
   const previewing = useEditor((state) => state.previewing);
   const playing = useEditor((state) => state.playing);
@@ -292,7 +296,7 @@ export function Stage() {
     // Chained so stops land in click order even when the lookups resolve out of order.
     clickQueue.current = clickQueue.current
       .then(async () => {
-        const found = await reverseGeocode(lngLat, { lang: 'ko' }).catch(() => null);
+        const found = await reverseGeocode(lngLat, { lang: getLanguage() }).catch(() => null);
         const current = useEditor.getState();
         if (editorSession() !== session) return;
         const coordinates = `${lngLat[1].toFixed(3)}, ${lngLat[0].toFixed(3)}`;
@@ -436,11 +440,12 @@ export function Stage() {
 
   // Photo records arrive after the film opens; a title card already on screen has to pick their dates up.
   // The range is a fresh object per stop edit, so only its two dates decide whether anything needs repainting.
+  // The overlay's own words (dates, distance label) follow the interface language, so a switch repaints too.
   const dateFrom = dateRange?.from;
   const dateTo = dateRange?.to;
   useEffect(() => {
     renderFrame(false);
-  }, [dateFrom, dateTo, renderFrame]);
+  }, [dateFrom, dateTo, language, renderFrame]);
 
   useEffect(() => {
     if (!scene) return;
@@ -560,7 +565,7 @@ export function Stage() {
   const drawnTo = drawing ? film.stops[drawingIndex + 1] : undefined;
 
   return (
-    <section className="stage" aria-label="미리보기" style={{ '--film-aspect': `${viewport.width} / ${viewport.height}` } as CSSProperties}>
+    <section className="stage" aria-label={t.preview} style={{ '--film-aspect': `${viewport.width} / ${viewport.height}` } as CSSProperties}>
       <div className="stage__area" ref={areaRef}>
         <div className="stage__frame" style={frameStyle} data-mode={previewing ? 'preview' : drawing ? 'draw' : 'edit'} data-tilt-shift={film.settings.tiltShift || undefined}>
           <div className="stage__map" ref={mapRef} style={{ width: fit.width, height: fit.height }} />
@@ -578,7 +583,7 @@ export function Stage() {
           )}
           {failure ? (
             <div className="stage__error" role="alert">
-              <strong>{failure.kind === 'map' ? '지도를 불러오지 못했어요' : '미리보기를 그리지 못했어요'}</strong>
+              <strong>{failure.kind === 'map' ? t.mapFailed : t.previewFailed}</strong>
               <span>{failure.detail}</span>
               {failure.kind === 'map' ? (
                 <Button
@@ -588,21 +593,21 @@ export function Stage() {
                     setAttempt((count) => count + 1);
                   }}
                 >
-                  다시 시도
+                  {t.tryAgain}
                 </Button>
               ) : null}
             </div>
           ) : null}
           {locating > 0 ? (
             <p className="stage__hint" role="status">
-              장소 이름을 찾는 중이에요
+              {t.findingPlaceName}
             </p>
           ) : drawing ? (
             <p className="stage__hint" role="status">
-              {drawing.panning ? '지도를 맞춘 뒤 ‘지도 이동’을 다시 눌러요' : drawing.points.length === 0 ? '지도를 누르거나 끌어서 길을 그려요' : '두 번 누르거나 완료를 누르면 끝나요'}
+              {drawing.panning ? t.drawHintPanning : drawing.points.length === 0 ? t.drawHintStart : t.drawHintFinish}
             </p>
           ) : scene && !previewing && film.stops.length === 0 ? (
-            <p className="stage__hint">지도를 누르면 그 자리가 첫 장소가 돼요</p>
+            <p className="stage__hint">{t.firstStopHint}</p>
           ) : null}
         </div>
       </div>

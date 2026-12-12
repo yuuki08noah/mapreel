@@ -2,7 +2,9 @@
 // so they are never clipped by scrolling panels and need no portal or z-index.
 import { cloneElement, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FocusEvent, KeyboardEvent, PointerEvent, ReactElement, ReactNode, Ref } from 'react';
+import { useMessages } from '../../i18n';
 import { Icon, type IconName } from './icons';
+import { uiMessages } from './messages';
 
 export type Placement = 'top' | 'top-start' | 'top-end' | 'bottom' | 'bottom-start' | 'bottom-end' | 'left' | 'right';
 type Side = 'top' | 'bottom' | 'left' | 'right';
@@ -399,7 +401,8 @@ export interface DialogProps {
 }
 
 /** Modal dialog on the native <dialog>: focus trap, inert page and top-layer stacking come from the platform. */
-export function Dialog({ open, onClose, title, children, footer, dismissible = true, size = 'md', closeLabel = '닫기' }: DialogProps) {
+export function Dialog({ open, onClose, title, children, footer, dismissible = true, size = 'md', closeLabel }: DialogProps) {
+  const copy = useMessages(uiMessages);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
   const pressStartedOnBackdropRef = useRef(false);
@@ -452,7 +455,7 @@ export function Dialog({ open, onClose, title, children, footer, dismissible = t
         <header className="ui-dialog__head">
           <h2 id={titleId} className="ui-dialog__title">{title}</h2>
           {dismissible ? (
-            <button type="button" className="ui-icon-btn ui-icon-btn--md" aria-label={closeLabel} onClick={onClose}>
+            <button type="button" className="ui-icon-btn ui-icon-btn--md" aria-label={closeLabel ?? copy.close} onClick={onClose}>
               <Icon name="close" size={16} />
             </button>
           ) : null}

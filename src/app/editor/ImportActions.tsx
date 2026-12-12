@@ -1,20 +1,22 @@
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { LocalizedError, getLanguage, localizedMessage, useLanguage } from '../../i18n';
 import { searchPlaces, type Place } from '../../services/geocode';
 import { importPhotos, importTrack, parseGoogleMapsUrl } from '../../services/importers';
+import { inBothLanguages, type LocalizedText } from '../messages';
 import { editorSession, useEditor } from '../store';
 import { Button, Icon } from '../ui';
-import { userMessage } from './labels';
+import { editorMessages } from './messages';
 
 type ImportKind = 'photos' | 'track' | 'link';
 
-interface ImportMessage {
-  text: string;
-  failed: boolean;
-}
+/** Kept in both languages so a summary already on screen follows a language switch. */
+type ImportMessage = { failed: false; text: LocalizedText } | { failed: true; error: unknown; fallback: LocalizedText };
 
 const TRACK_FILE_TYPES = '.gpx,.kml,.geojson,.json,.tcx,application/gpx+xml,application/vnd.google-earth.kml+xml,application/geo+json';
 
 export function ImportActions() {
+  const language = useLanguage();
+  const t = editorMessages[language];
   const [busy, setBusy] = useState<ImportKind | null>(null);
   const [message, setMessage] = useState<ImportMessage | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -22,18 +24,18 @@ export function ImportActions() {
   const photoInput = useRef<HTMLInputElement>(null);
   const trackInput = useRef<HTMLInputElement>(null);
 
-  /** Runs one import; `task` resolves to the summary shown afterwards, or to '' when the film it started in is gone. */
-  const run = async (kind: ImportKind, fallbackError: string, task: (session: number) => Promise<string>) => {
+  /** Runs one import; `task` resolves to the summary shown afterwards, or to null when the film it started in is gone. */
+  const run = async (kind: ImportKind, fallback: LocalizedText, task: (session: number) => Promise<LocalizedText | null>) => {
     // Taken before any reading starts: by the time a file is parsed and its places are named, another film may be open.
     const session = editorSession();
     setBusy(kind);
     setMessage(null);
     try {
       const text = await task(session);
-      if (text) setMessage({ text, failed: false });
+      if (text) setMessage({ failed: false, text });
     } catch (error) {
       console.error('Import failed', error);
-      setMessage({ text: userMessage(error, fallbackError), failed: true });
+      setMessage({ failed: true, error, fallback });
     } finally {
       setBusy(null);
     }
@@ -49,23 +51,22 @@ export function ImportActions() {
   const importPhotoFiles = (event: ChangeEvent<HTMLInputElement>) => {
     const files = takeFiles(event);
     if (files.length === 0) return;
-    void run('photos', '사진을 읽지 못했어요', async (session) => {
+    void run('photos', inBothLanguages(editorMessages, (messages) => messages.photosUnreadable), async (session) => {
       const { stops, photos, unplaced } = await importPhotos(files);
-      if (stops.length === 0) throw new Error('위치 정보가 있는 사진이 없어서 경로를 만들지 못했어요');
-      if (!(await useEditor.getState().addImported(stops, undefined, photos, session))) return '';
-      const added = `사진 ${photos.length}장으로 장소 ${stops.length}곳을 추가했어요.`;
-      return unplaced.length > 0 ? `${added} 위치 정보가 없는 ${unplaced.length}장은 빠졌어요.` : added;
+      if (stops.length === 0) throw new LocalizedError(inBothLanguages(editorMessages, (messages) => messages.noGeotaggedPhotos));
+      if (!(await useEditor.getState().addImported(stops, undefined, photos, session))) return null;
+      return inBothLanguages(editorMessages, (messages) => messages.photosImported(photos.length, stops.length, unplaced.length));
     });
   };
 
   const importTrackFile = (event: ChangeEvent<HTMLInputElement>) => {
     const [file] = takeFiles(event);
     if (!file) return;
-    void run('track', '파일을 읽지 못했어요', async (session) => {
+    void run('track', inBothLanguages(editorMessages, (messages) => messages.fileUnreadable), async (session) => {
       const { stops, legGeometries } = await importTrack(file);
-      if (stops.length === 0) throw new Error('파일에서 경로를 찾지 못했어요');
-      if (!(await useEditor.getState().addImported(stops, legGeometries, undefined, session))) return '';
-      return `장소 ${stops.length}곳을 추가했어요.`;
+      if (stops.length === 0) throw new LocalizedError(inBothLanguages(editorMessages, (messages) => messages.noRouteInFile));
+      if (!(await useEditor.getState().addImported(stops, legGeometries, undefined, session))) return null;
+      return inBothLanguages(editorMessages, (messages) => messages.stopsAdded(stops.length));
     });
   };
 
@@ -73,16 +74,16 @@ export function ImportActions() {
     event.preventDefault();
     const url = link.trim();
     if (!url || busy) return;
-    void run('link', '링크를 읽지 못했어요', async (session) => {
+    void run('link', inBothLanguages(editorMessages, (messages) => messages.linkUnreadable), async (session) => {
       const entries = await parseGoogleMapsUrl(url);
-      if (entries.length === 0) throw new Error('링크에서 장소를 찾지 못했어요');
+      if (entries.length === 0) throw new LocalizedError(inBothLanguages(editorMessages, (messages) => messages.noPlacesInLink));
       const notFound: string[] = [];
       let added = 0;
       // One at a time: keeps the link's order and stays gentle on the geocoder.
       for (const entry of entries) {
         let place: Place | undefined = entry.lngLat ? { name: entry.name, label: entry.name, lngLat: entry.lngLat } : undefined;
-        if (!place) place = (await searchPlaces(entry.name, { lang: 'ko' }).catch(() => []))[0];
-        if (editorSession() !== session) return '';
+        if (!place) place = (await searchPlaces(entry.name, { lang: getLanguage() }).catch(() => []))[0];
+        if (editorSession() !== session) return null;
         const state = useEditor.getState();
         if (!place) {
           notFound.push(entry.name);
@@ -91,29 +92,28 @@ export function ImportActions() {
         state.addPlace(place);
         added++;
       }
-      if (added === 0) throw new Error('링크에 있는 장소를 지도에서 찾지 못했어요');
+      if (added === 0) throw new LocalizedError(inBothLanguages(editorMessages, (messages) => messages.linkPlacesNotFound));
       setLink('');
       setLinkOpen(false);
-      const summary = `장소 ${added}곳을 추가했어요.`;
-      return notFound.length > 0 ? `${summary} 찾지 못한 곳: ${notFound.join(', ')}` : summary;
+      return inBothLanguages(editorMessages, (messages) => messages.linkStopsAdded(added, notFound));
     });
   };
 
   return (
-    <section className="import-actions" aria-label="가져오기">
-      <h3 className="import-actions__title">가져오기</h3>
+    <section className="import-actions" aria-label={t.importTitle}>
+      <h3 className="import-actions__title">{t.importTitle}</h3>
       <div className="import-actions__buttons">
         <Button size="sm" loading={busy === 'photos'} disabled={busy !== null} onClick={() => photoInput.current?.click()}>
           <Icon name="photo" size={16} />
-          사진에서 경로 만들기
+          {t.routeFromPhotos}
         </Button>
         <Button size="sm" loading={busy === 'track'} disabled={busy !== null} onClick={() => trackInput.current?.click()}>
           <Icon name="file" size={16} />
-          GPX/KML/GeoJSON 파일
+          {t.trackFile}
         </Button>
         <Button size="sm" aria-expanded={linkOpen} disabled={busy !== null && busy !== 'link'} onClick={() => setLinkOpen((open) => !open)}>
           <Icon name="link" size={16} />
-          Google 지도 링크
+          {t.googleMapsLink}
         </Button>
       </div>
       <input ref={photoInput} type="file" accept="image/*" multiple hidden onChange={importPhotoFiles} />
@@ -124,24 +124,24 @@ export function ImportActions() {
             className="ui-input"
             type="url"
             inputMode="url"
-            aria-label="Google 지도 링크"
+            aria-label={t.googleMapsLink}
             placeholder="https://www.google.com/maps/dir/…"
             autoFocus
             value={link}
             onChange={(event) => setLink(event.currentTarget.value)}
           />
           <Button size="sm" variant="primary" type="submit" loading={busy === 'link'} disabled={link.trim() === ''}>
-            추가
+            {t.add}
           </Button>
         </form>
       ) : null}
       {busy ? (
         <p className="import-actions__message" role="status">
-          {busy === 'photos' ? '사진의 위치 정보를 읽는 중이에요' : busy === 'track' ? '파일을 읽는 중이에요' : '링크의 장소를 찾는 중이에요'}
+          {busy === 'photos' ? t.readingPhotos : busy === 'track' ? t.readingFile : t.findingLinkPlaces}
         </p>
       ) : message ? (
         <p className="import-actions__message" data-failed={message.failed || undefined} role={message.failed ? 'alert' : 'status'}>
-          {message.text}
+          {message.failed ? localizedMessage(message.error, message.fallback, language) : message.text[language]}
         </p>
       ) : null}
     </section>

@@ -119,7 +119,8 @@ export const EXTRA_AIRPORTS = [
 ];
 
 /** Destinations Natural Earth lacks: [ISO code, longitude, latitude, population, Korean names, Latin names, region when the name is shared].
- *  The first Korean name is displayed; names are '|' separated. A row next to a Natural Earth city of the same name only adds its spellings. */
+ *  The first Korean name is displayed; names are '|' separated. A row next to a Natural Earth city of the same name only adds its spellings.
+ *  A region is "English|Korean" when it has a Korean name of its own. */
 const EXTRA_PLACE_ROWS = [
   ['KR', 127.1786, 37.2406, 1004081, '용인|용인시', 'Yongin'],
   ['KR', 126.9571, 37.3939, 587764, '안양|안양시', 'Anyang'],
@@ -250,9 +251,9 @@ const EXTRA_PLACE_ROWS = [
   ['KR', 128.1658, 35.5664, 47160, '합천|합천군', 'Hapcheon'],
   ['KR', 126.488, 37.746, 68754, '강화|강화군|강화도', 'Ganghwa'],
   ['KR', 127.289, 36.48, 333217, '세종|세종특별자치시|세종시', 'Sejong'],
-  ['KR', 127.2552, 37.4291, 385141, '광주|광주시', 'Gwangju', '경기'],
-  ['KR', 128.4678, 38.3808, 27000, '고성|고성군', 'Goseong', '강원'],
-  ['KR', 128.3222, 34.9733, 54060, '고성|고성군', 'Goseong', '경남'],
+  ['KR', 127.2552, 37.4291, 385141, '광주|광주시', 'Gwangju', 'Gyeonggi|경기'],
+  ['KR', 128.4678, 38.3808, 27000, '고성|고성군', 'Goseong', 'Gangwon|강원'],
+  ['KR', 128.3222, 34.9733, 54060, '고성|고성군', 'Goseong', 'South Gyeongsang|경남'],
   ['KR', 127.637, 37.2983, 115504, '여주|여주시', 'Yeoju'],
   ['KR', 128.7467, 35.5038, 110395, '밀양|밀양시', 'Miryang'],
   ['JP', 131.355, 33.2625, 20000, '유후인', 'Yufuin'],
@@ -362,14 +363,18 @@ const EXTRA_PLACE_ROWS = [
   ['GR', 25.3289, 37.4467, 10000, '미코노스', 'Mykonos'],
 ];
 
-export const EXTRA_PLACES = EXTRA_PLACE_ROWS.map(([country, longitude, latitude, population, korean, latin, region]) => ({
-  country,
-  lngLat: [longitude, latitude],
-  population,
-  korean: korean.split('|'),
-  latin: latin.split('|'),
-  region,
-}));
+export const EXTRA_PLACES = EXTRA_PLACE_ROWS.map(([country, longitude, latitude, population, korean, latin, region = '']) => {
+  const [latinRegion, koreanRegion = ''] = region.split('|');
+  return {
+    country,
+    lngLat: [longitude, latitude],
+    population,
+    korean: korean.split('|'),
+    latin: latin.split('|'),
+    region: latinRegion,
+    koreanRegion,
+  };
+});
 
 /** Where Korean travellers go most: these lead their first letters. "Korean display name|ISO code". */
 export const TOP_CITIES = `

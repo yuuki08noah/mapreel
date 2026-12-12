@@ -75,11 +75,13 @@ describe('planExportStorage', () => {
     const risky = planExportStorage(megabytes(600), false, 4);
     expect(risky.mode).toBe('memory');
     expect(risky.allowed).toBe(true);
-    expect(risky.warning).toMatch(/메모리/);
+    expect(risky.warning?.en).toMatch(/memory/);
+    expect(risky.warning?.ko).toMatch(/메모리/);
 
     // A two-minute 4K film at 45 Mbit/s on a 4 GB phone: refused up front instead of failing after every frame was rendered.
     const tooLarge = planExportStorage((45_000_000 * 150) / 8, false, 4);
     expect(tooLarge.allowed).toBe(false);
-    expect(tooLarge.warning).toContain('768MB');
+    expect(tooLarge.warning?.en).toContain('768MB');
+    expect(tooLarge.warning?.ko).toContain('768MB');
   });
 });

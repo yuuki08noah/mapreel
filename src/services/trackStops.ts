@@ -1,6 +1,7 @@
 import type { GeoJSON, Geometry, GeoJsonProperties, Position } from 'geojson';
 import type { LngLat } from '../core/types';
 import { distanceMeters } from '../core/geo';
+import { intlLocale, LocalizedError } from '../i18n';
 import { makeLongitudesContinuous, simplifyPath, wrapLongitude } from './geometry';
 import type { ImportedStop } from './importers';
 import { STOP_RADIUS_METERS } from './photoClusters';
@@ -52,7 +53,10 @@ function toLine(positions: Position[]): LngLat[] {
 function addLines(lines: Position[][], collected: Collected): void {
   for (const line of lines) collected.vertexCount += line.length;
   if (collected.vertexCount > TRACK_MAXIMUM_VERTICES) {
-    throw new Error(`경로가 너무 깁니다. 좌표가 ${TRACK_MAXIMUM_VERTICES.toLocaleString('ko-KR')}개 이하인 파일을 사용하세요.`);
+    throw new LocalizedError({
+      en: `This route is too long. Use a file with ${TRACK_MAXIMUM_VERTICES.toLocaleString(intlLocale('en'))} coordinates or fewer.`,
+      ko: `경로가 너무 깁니다. 좌표가 ${TRACK_MAXIMUM_VERTICES.toLocaleString(intlLocale('ko'))}개 이하인 파일을 사용하세요.`,
+    });
   }
   collected.tracks.push(lines.map(toLine));
 }
@@ -69,7 +73,10 @@ function collectGeometry(geometry: Geometry, properties: GeoJsonProperties, coll
         const point = toLngLat(position);
         if (!point) continue;
         if (collected.waypoints.length === WAYPOINT_MAXIMUM) {
-          throw new Error(`지점이 너무 많습니다. 지점이 ${WAYPOINT_MAXIMUM.toLocaleString('ko-KR')}개 이하인 파일을 사용하세요.`);
+          throw new LocalizedError({
+            en: `This file has too many points. Use a file with ${WAYPOINT_MAXIMUM.toLocaleString(intlLocale('en'))} points or fewer.`,
+            ko: `지점이 너무 많습니다. 지점이 ${WAYPOINT_MAXIMUM.toLocaleString(intlLocale('ko'))}개 이하인 파일을 사용하세요.`,
+          });
         }
         const waypoint: Waypoint = { name, lngLat: [wrapLongitude(point[0]), point[1]] };
         if (!Number.isNaN(time)) waypoint.takenAt = time;

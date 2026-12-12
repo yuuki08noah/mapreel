@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import type { Film, LngLat, Viewport } from '../../core/types';
+import { useMessages } from '../../i18n';
 import type { MapScene } from '../../map/scene';
 import { useEditor } from '../store';
 import { Button } from '../ui';
 import { forwardWheel, onSceneMove } from './mapEvents';
+import { editorMessages } from './messages';
 import { centerLongitude, containerPoint, coordinateAt, pathBetween, simplifyStroke, smoothStroke } from './stageGeometry';
 import { isKeyboardFocusedControl, isTextEntry } from './useShortcuts';
 
@@ -150,6 +152,7 @@ interface DrawingLayerProps {
 /** Pointer surface and live preview of a hand-drawn leg. Everything that follows the pointer or the camera is written
  *  straight to the SVG, so neither a freehand stroke nor a map move renders React. */
 export function DrawingLayer({ scene, viewport, scale, from, to, color, drawing }: DrawingLayerProps) {
+  const t = useMessages(editorMessages);
   const svgRef = useRef<SVGSVGElement>(null);
   const casingRef = useRef<SVGPolylineElement>(null);
   const lineRef = useRef<SVGPolylineElement>(null);
@@ -315,11 +318,11 @@ export function DrawingLayer({ scene, viewport, scale, from, to, color, drawing 
       <path ref={dotsRef} className="draw-layer__dots" />
       <g ref={startRef} className="draw-layer__end">
         <circle r={7} />
-        <text y={-12}>출발</text>
+        <text y={-12}>{t.drawStart}</text>
       </g>
       <g ref={endRef} className="draw-layer__end" data-destination>
         <circle r={7} />
-        <text y={-12}>도착</text>
+        <text y={-12}>{t.drawEnd}</text>
       </g>
     </svg>
   );
@@ -333,25 +336,26 @@ interface DrawBarProps {
 
 /** Takes the transport's place while a leg is being drawn. */
 export function DrawBar({ drawing, fromName, toName }: DrawBarProps) {
+  const t = useMessages(editorMessages);
   return (
-    <div className="draw-bar" role="toolbar" aria-label="경로 직접 그리기">
+    <div className="draw-bar" role="toolbar" aria-label={t.drawToolbar}>
       <span className="draw-bar__title">
         <PenIcon size={16} />
         <span className="draw-bar__route">
           {fromName} → {toName}
         </span>
       </span>
-      <Button variant="ghost" className="draw-bar__pan" aria-pressed={drawing.panning} title="지도를 옮기거나 확대한 뒤 다시 눌러 이어서 그려요" onClick={drawing.togglePanning}>
-        지도 이동
+      <Button variant="ghost" className="draw-bar__pan" aria-pressed={drawing.panning} title={t.moveMapTitle} onClick={drawing.togglePanning}>
+        {t.moveMap}
       </Button>
-      <Button variant="ghost" icon="undo" aria-label="점 되돌리기" title="점 되돌리기 (Backspace)" disabled={drawing.marks.length === 0} onClick={drawing.undo}>
-        <span className="draw-bar__label">점 되돌리기</span>
+      <Button variant="ghost" icon="undo" aria-label={t.undoPoint} title={t.undoPointTitle} disabled={drawing.marks.length === 0} onClick={drawing.undo}>
+        <span className="draw-bar__label">{t.undoPoint}</span>
       </Button>
-      <Button title="취소 (Esc)" onClick={drawing.cancel}>
-        취소
+      <Button title={t.cancelTitle} onClick={drawing.cancel}>
+        {t.cancel}
       </Button>
-      <Button variant="primary" title="완료 (Enter)" disabled={drawing.points.length === 0} onClick={drawing.finish}>
-        완료
+      <Button variant="primary" title={t.doneTitle} disabled={drawing.points.length === 0} onClick={drawing.finish}>
+        {t.done}
       </Button>
     </div>
   );

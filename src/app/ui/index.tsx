@@ -2,8 +2,10 @@
 // Every control is 32px tall (`size="sm"`: 24px), sized for 13px panel text, and styled only through src/styles/tokens.css.
 import { createContext, useContext, useId, useState } from 'react';
 import type { ButtonHTMLAttributes, CSSProperties, InputHTMLAttributes, KeyboardEvent, ReactNode, Ref } from 'react';
+import { LANGUAGES, setLanguage, useLanguage, useMessages, type Language } from '../../i18n';
 import './ui.css';
 import { Icon, type IconName } from './icons';
+import { LANGUAGE_SHORT_LABELS, uiMessages } from './messages';
 import { Tooltip, type Placement } from './overlays';
 
 export { Icon, type IconName } from './icons';
@@ -229,6 +231,24 @@ export function Segmented<T extends string | number>({ value, options, onChange,
   );
 }
 
+const LANGUAGE_OPTIONS = LANGUAGES.map(({ value, label }) => ({
+  value,
+  label: (
+    <>
+      <span aria-hidden="true">{LANGUAGE_SHORT_LABELS[value]}</span>
+      <span className="visually-hidden" lang={value}>
+        {label}
+      </span>
+    </>
+  ),
+}));
+
+/** Compact app-wide language switch (EN | KO); every screen re-renders in place. */
+export function LanguageSwitch({ size = 'md' }: { size?: SegmentedProps<Language>['size'] }) {
+  const language = useLanguage();
+  return <Segmented<Language> size={size} label={uiMessages[language].language} value={language} options={LANGUAGE_OPTIONS} onChange={setLanguage} />;
+}
+
 export interface ChoiceGridProps<Option extends { value: string; label: string }> {
   /** Selected value; null (or a value not in `options`) leaves nothing selected. */
   value: Option['value'] | null;
@@ -431,13 +451,14 @@ export interface NumberInputProps {
   max?: number;
   /** Arrow keys and the stepper buttons move by this much (Shift: ×10). Also fixes the shown decimals. */
   step?: number;
-  /** Unit shown after the number, e.g. '초'. */
+  /** Unit shown after the number, e.g. 's'. */
   suffix?: string;
   disabled?: boolean;
 }
 
 /** Numeric field with stepper. Typing commits on Enter or blur; out-of-range values are clamped. */
 export function NumberInput({ value, onChange, label, min = Number.NEGATIVE_INFINITY, max = Number.POSITIVE_INFINITY, step = 1, suffix, disabled = false }: NumberInputProps) {
+  const copy = useMessages(uiMessages);
   const fieldControlId = useContext(FieldControlIdContext);
   const [draft, setDraft] = useState<string | null>(null);
   const decimals = (String(step).split('.')[1] ?? '').length;
@@ -483,10 +504,10 @@ export function NumberInput({ value, onChange, label, min = Number.NEGATIVE_INFI
       />
       {suffix ? <span className="ui-number__suffix">{suffix}</span> : null}
       <span className="ui-number__steppers">
-        <button type="button" tabIndex={-1} aria-label={`${label} 늘리기`} disabled={disabled || value >= max} onClick={() => stepBy(1)}>
+        <button type="button" tabIndex={-1} aria-label={copy.increase(label)} disabled={disabled || value >= max} onClick={() => stepBy(1)}>
           <Icon name="chevron" size={10} />
         </button>
-        <button type="button" tabIndex={-1} aria-label={`${label} 줄이기`} disabled={disabled || value <= min} onClick={() => stepBy(-1)}>
+        <button type="button" tabIndex={-1} aria-label={copy.decrease(label)} disabled={disabled || value <= min} onClick={() => stepBy(-1)}>
           <Icon name="chevron" size={10} />
         </button>
       </span>

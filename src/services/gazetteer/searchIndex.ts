@@ -1,3 +1,5 @@
+import { intlLocale, type Language } from '../../i18n';
+import { CountryNamer } from '../../map/countryNames';
 import type { Place } from '../geocode';
 import { initialConsonants, isConsonantKey, searchKey } from './normalize';
 
@@ -25,11 +27,14 @@ export interface GazetteerData {
   /** Places that share their name with another in the same country, and the region that tells them apart. */
   regionPlaces: number[];
   regionNames: string[];
+  /** Korean form of each region name, parallel to `regionNames`; '' where the region has none. */
+  koreanRegionNames: string[];
 }
 
 export interface GazetteerIndex {
-  /** Best matches first: exact, then name prefix, then word prefix, then substring; within each by prominence. */
-  search(query: string, limit: number): Place[];
+  /** Best matches first: exact, then name prefix, then word prefix, then substring; within each by prominence.
+   *  Names in either script match; results are named in `language`. */
+  search(query: string, limit: number, language: Language): Place[];
   /** Search keys of every name of a place this index returned; null for any other place. */
   nameKeys(place: Place): string[] | null;
 }
@@ -86,8 +91,13 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
   const latinNames = data.latin.split('\n');
   const codes = data.codes.split('\n');
   const placeCount = koreanNames.length;
-  const regions = new Map<number, string>();
-  data.regionPlaces.forEach((placeIndex, index) => regions.set(placeIndex, data.regionNames[index]));
+  const regions = new Map<number, { en: string; ko: string }>();
+  data.regionPlaces.forEach((placeIndex, index) => {
+    const english = data.regionNames[index];
+    regions.set(placeIndex, { en: english, ko: data.koreanRegionNames[index] || english });
+  });
+  /** The country place of each country, for naming the few territories the runtime has no English name for. */
+  const countryPlaces = new Map<number, number>();
 
   const keys: string[] = [];
   const keyPlaces: number[] = [];
@@ -145,32 +155,49 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
       for (const name of latinNames[placeIndex].split('|')) addName(name, placeIndex);
     }
     addKey(searchKey(codes[placeIndex]), placeIndex, NAME_START);
+    if (data.kinds[placeIndex] === 'n') countryPlaces.set(data.country[placeIndex], placeIndex);
   }
   haystackOffsets.push(haystack.length);
 
-  const places = new Array<Place | undefined>(placeCount);
+  const countryNamer = new CountryNamer();
+  const englishCountryNames = new Array<string | undefined>(data.countryCodes.length);
+  const englishCountryName = (countryIndex: number): string => {
+    let name = englishCountryNames[countryIndex];
+    if (name === undefined) {
+      const code = data.countryCodes[countryIndex];
+      const countryPlace = countryPlaces.get(countryIndex);
+      name = (code && countryNamer.nameIn(intlLocale('en'), code))
+        || (countryPlace === undefined ? data.countryNames[countryIndex] : latinNames[countryPlace].split('|', 1)[0]);
+      englishCountryNames[countryIndex] = name;
+    }
+    return name;
+  };
+
+  const places = { en: new Array<Place | undefined>(placeCount), ko: new Array<Place | undefined>(placeCount) };
   const placeIndexes = new WeakMap<Place, number>();
-  const placeAt = (placeIndex: number): Place => {
-    let place = places[placeIndex];
+  const placeAt = (placeIndex: number, language: Language): Place => {
+    let place = places[language][placeIndex];
     if (!place) {
       const kind = KINDS[data.kinds[placeIndex]];
       const code = codes[placeIndex];
-      // The Korean display name when there is one, else the English name.
-      const baseName = (koreanNames[placeIndex] || latinNames[placeIndex]).split('|', 1)[0];
+      const countryIndex = data.country[placeIndex];
+      const countryName = language === 'ko' ? data.countryNames[countryIndex] : englishCountryName(countryIndex);
+      // Korean: the Korean display name when there is one, else the English name. English: countries as the runtime names them.
+      const ownName = ((language === 'ko' && koreanNames[placeIndex]) || latinNames[placeIndex]).split('|', 1)[0];
+      const baseName = kind === 'country' && language === 'en' ? countryName : ownName;
       const name = code ? `${baseName} (${code})` : baseName;
-      const countryName = data.countryNames[data.country[placeIndex]];
-      const region = regions.get(placeIndex);
+      const region = regions.get(placeIndex)?.[language];
       place = {
         name,
         label: kind === 'country' ? name : `${name} · ${region ? `${region}, ` : ''}${countryName}`,
         lngLat: [data.longitude[placeIndex] / 10_000, data.latitude[placeIndex] / 10_000],
-        countryCode: data.countryCodes[data.country[placeIndex]] || undefined,
+        countryCode: data.countryCodes[countryIndex] || undefined,
         countryName,
         kind,
         source: 'local',
         importance: data.importance[placeIndex] / 10,
       };
-      places[placeIndex] = place;
+      places[language][placeIndex] = place;
       placeIndexes.set(place, placeIndex);
     }
     return place;
@@ -196,7 +223,7 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
     return low;
   };
 
-  const search = (query: string, requestedLimit: number): Place[] => {
+  const search = (query: string, requestedLimit: number, language: Language): Place[] => {
     const key = searchKey(query);
     const limit = Math.min(Math.floor(requestedLimit), MAXIMUM_RESULTS);
     if (key === '' || !(limit > 0)) return [];
@@ -263,7 +290,7 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
     }
 
     const results = new Array<Place>(chosenCount);
-    for (let index = 0; index < chosenCount; index++) results[index] = placeAt(chosen[index]);
+    for (let index = 0; index < chosenCount; index++) results[index] = placeAt(chosen[index], language);
     return results;
   };
 

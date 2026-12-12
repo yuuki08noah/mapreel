@@ -1,8 +1,8 @@
 {
-  "name": "Mapreel 여행 지도 영상",
+  "name": "Mapreel: travel map videos",
   "short_name": "Mapreel",
-  "description": "여행 경로를 지도 위 애니메이션 영상으로 만들어요.",
-  "lang": "ko",
+  "description": "Turn your travel route into an animated map video.",
+  "lang": "en",
   "dir": "ltr",
   "start_url": "./app/",
   "scope": "./",

@@ -321,4 +321,14 @@
     grid-template-columns: 104px minmax(0, 1fr) auto;
     gap: var(--space-md);
   }
+
+  /* The header also carries the language switch; on a phone the import button keeps only its icon there. */
+  .library__bar .library__import-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }

@@ -1,7 +1,8 @@
-// OWNER: panels agent. 내보내기 tab: output format, music, size estimate, capability check, and the export itself.
+// OWNER: panels agent. Export tab: output format, music, size estimate, capability check, and the export itself.
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { uid } from '../../core/defaults';
 import type { AudioRecord, FilmSettings } from '../../core/types';
+import { intlLocale, useLanguage, useMessages, type Language } from '../../i18n';
 import type { ExportEstimate } from '../../render/exporter';
 import { getAudio } from '../../storage/db';
 import { createFilmAudioKeeper, storeAudioWhileWanted } from '../../storage/filmAudio';
@@ -12,6 +13,7 @@ import { loadExporter, type ExporterModule } from './exporterLoader';
 import { NoFilm } from './PanelEmpty';
 import { setSettings, useSettings } from './editorState';
 import { formatBytes, formatClock, sanitizeFileName } from './format';
+import { exportMessages } from './messages';
 import './panels.css';
 
 const FORMAT_KEYS = ['aspect', 'resolution', 'fps'] as const;
@@ -34,18 +36,19 @@ const FPS_OPTIONS: { value: FilmSettings['fps']; label: string }[] = [
 ];
 
 function FormatSection() {
+  const copy = useMessages(exportMessages);
   const settings = useSettings(FORMAT_KEYS);
   if (!settings) return null;
   return (
-    <Section title="형식">
-      <Field label="화면 비율" layout="row">
-        <Segmented label="화면 비율" value={settings.aspect} options={ASPECT_OPTIONS} onChange={(aspect) => setSettings({ aspect })} />
+    <Section title={copy.format}>
+      <Field label={copy.aspect} layout="row">
+        <Segmented label={copy.aspect} value={settings.aspect} options={ASPECT_OPTIONS} onChange={(aspect) => setSettings({ aspect })} />
       </Field>
-      <Field label="해상도" layout="row">
-        <Segmented label="해상도" value={settings.resolution} options={RESOLUTION_OPTIONS} onChange={(resolution) => setSettings({ resolution })} />
+      <Field label={copy.resolution} layout="row">
+        <Segmented label={copy.resolution} value={settings.resolution} options={RESOLUTION_OPTIONS} onChange={(resolution) => setSettings({ resolution })} />
       </Field>
-      <Field label="초당 프레임" layout="row">
-        <Segmented label="초당 프레임" value={settings.fps} options={FPS_OPTIONS} onChange={(fps) => setSettings({ fps })} />
+      <Field label={copy.fps} layout="row">
+        <Segmented label={copy.fps} value={settings.fps} options={FPS_OPTIONS} onChange={(fps) => setSettings({ fps })} />
       </Field>
     </Section>
   );
@@ -73,12 +76,15 @@ async function decodeAudioDuration(file: Blob): Promise<number> {
   }
 }
 
+type AudioFailure = 'musicSaveFailed' | 'musicUnreadable';
+
 function AudioSection() {
+  const copy = useMessages(exportMessages);
   const settings = useSettings(AUDIO_KEYS);
   const audioId = settings?.audioId ?? null;
   const [record, setRecord] = useState<Pick<AudioRecord, 'id' | 'name' | 'duration'> | null>(null);
   const [busy, setBusy] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [failure, setFailure] = useState<AudioFailure | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachAttemptRef = useRef(0);
 
@@ -109,8 +115,8 @@ function AudioSection() {
     // Decoding takes a while: by its end another file may have been picked, or the film closed or swapped for another.
     const isStillWanted = () => attempt === attachAttemptRef.current && editorSession() === session;
     setBusy(true);
-    setErrorMessage(null);
-    let failure: string | null = null;
+    setFailure(null);
+    let nextFailure: AudioFailure | null = null;
     try {
       const duration = await decodeAudioDuration(file);
       const saved: AudioRecord = { id: uid(), blob: file, name: file.name, duration };
@@ -121,19 +127,19 @@ function AudioSection() {
         }
       } catch (error) {
         console.error('Saving the audio track failed', error);
-        failure = '음악을 저장하지 못했어요. 브라우저 저장 공간을 확인한 뒤 다시 시도해 주세요.';
+        nextFailure = 'musicSaveFailed';
       }
     } catch {
-      failure = '오디오로 읽을 수 없는 파일이에요. MP3, M4A, WAV 파일을 골라 주세요.';
+      nextFailure = 'musicUnreadable';
     }
     if (attempt !== attachAttemptRef.current) return;
-    setErrorMessage(failure);
+    setFailure(nextFailure);
     setBusy(false);
   };
 
   const shownRecord = record && record.id === audioId ? record : null;
   return (
-    <Section title="음악">
+    <Section title={copy.music}>
       <input
         ref={fileInputRef}
         hidden
@@ -148,36 +154,37 @@ function AudioSection() {
       {audioId === null ? (
         <>
           <Button icon="upload" block loading={busy} onClick={() => fileInputRef.current?.click()}>
-            음악 파일 추가
+            {copy.addMusic}
           </Button>
-          {errorMessage ? null : <p className="panel-hint">영상에 배경 음악으로 들어가요. MP3, M4A, WAV.</p>}
+          {failure ? null : <p className="panel-hint">{copy.musicHint}</p>}
         </>
       ) : (
         <>
           <div className="audio-track">
             <Icon name="music" size={16} />
-            <span className="audio-track__name">{shownRecord ? shownRecord.name : '음악 파일'}</span>
+            <span className="audio-track__name">{shownRecord ? shownRecord.name : copy.musicFile}</span>
             {shownRecord ? <span className="audio-track__duration">{formatClock(shownRecord.duration)}</span> : null}
-            <IconButton icon="upload" label="다른 파일로 바꾸기" size="sm" disabled={busy} onClick={() => fileInputRef.current?.click()} />
-            <IconButton icon="trash" label="음악 빼기" size="sm" disabled={busy} onClick={() => setSettings({ audioId: null })} />
+            <IconButton icon="upload" label={copy.replaceMusic} size="sm" disabled={busy} onClick={() => fileInputRef.current?.click()} />
+            <IconButton icon="trash" label={copy.removeMusic} size="sm" disabled={busy} onClick={() => setSettings({ audioId: null })} />
           </div>
-          <Field label="음량" layout="row">
-            <Slider label="음악 음량" value={Math.round(settings.audioVolume * 100)} min={0} max={100} step={1} format={(percent) => `${percent}%`} onChange={(percent) => setSettings({ audioVolume: percent / 100 })} />
+          <Field label={copy.volume} layout="row">
+            <Slider label={copy.musicVolume} value={Math.round(settings.audioVolume * 100)} min={0} max={100} step={1} format={(percent) => `${percent}%`} onChange={(percent) => setSettings({ audioVolume: percent / 100 })} />
           </Field>
         </>
       )}
-      {errorMessage ? <Notice tone="danger">{errorMessage}</Notice> : null}
+      {failure ? <Notice tone="danger">{copy[failure]}</Notice> : null}
     </Section>
   );
 }
 
-type Capability = { state: 'checking' } | { state: 'ok' } | { state: 'unsupported'; reason: string } | { state: 'unknown' };
+type Capability = { state: 'checking' } | { state: 'ok' } | { state: 'unsupported'; reason: Record<Language, string> | null } | { state: 'unknown' };
 
 const CHECKING: Capability = { state: 'checking' };
-const UNSUPPORTED_FALLBACK = '이 브라우저는 MP4 인코딩(WebCodecs H.264)을 지원하지 않아요. 최신 Chrome이나 Edge에서 열어 주세요.';
 const PREVIEW_SECONDS = 5;
 
 function OutputSection() {
+  const language = useLanguage();
+  const copy = exportMessages[language];
   const film = useEditor((state) => state.film);
   // Estimating walks the whole timeline; it may trail the controls by a frame instead of blocking them.
   const deferredFilm = useDeferredValue(film);
@@ -220,7 +227,7 @@ function OutputSection() {
     setCapability(CHECKING);
     exporter.canExport(currentFilm).then(
       (result) => {
-        if (active) setCapability(result.ok ? { state: 'ok' } : { state: 'unsupported', reason: result.reason || UNSUPPORTED_FALLBACK });
+        if (active) setCapability(result.ok ? { state: 'ok' } : { state: 'unsupported', reason: result.reason ?? null });
       },
       (error: unknown) => {
         console.warn('Export capability check failed', error);
@@ -270,40 +277,40 @@ function OutputSection() {
   };
 
   return (
-    <Section title="내보내기">
+    <Section title={copy.export}>
       <dl className="export-estimate">
         <div>
-          <dt>길이</dt>
+          <dt>{copy.length}</dt>
           <dd>{estimate ? formatClock(estimate.duration) : '—'}</dd>
         </div>
         <div>
-          <dt>프레임</dt>
-          <dd>{estimate ? `${estimate.frames.toLocaleString('ko-KR')} · ${estimate.fps}fps` : '—'}</dd>
+          <dt>{copy.frames}</dt>
+          <dd>{estimate ? `${estimate.frames.toLocaleString(intlLocale(language))} · ${estimate.fps}fps` : '—'}</dd>
         </div>
         <div>
-          <dt>크기</dt>
+          <dt>{copy.size}</dt>
           <dd>{estimate ? `${estimate.width}×${estimate.height}` : '—'}</dd>
         </div>
         <div>
-          <dt>예상 용량</dt>
-          <dd>{estimate ? `약 ${formatBytes(estimate.bytes)}` : '—'}</dd>
+          <dt>{copy.estimatedSize}</dt>
+          <dd>{estimate ? copy.approximately(formatBytes(estimate.bytes)) : '—'}</dd>
         </div>
       </dl>
-      {storage?.warning ? <Notice tone={storage.allowed ? 'warning' : 'danger'}>{storage.warning}</Notice> : null}
+      {storage?.warning ? <Notice tone={storage.allowed ? 'warning' : 'danger'}>{storage.warning[language]}</Notice> : null}
 
       {!hasStops ? (
-        <Notice tone="info">경로에 지점을 추가하면 내보낼 수 있어요.</Notice>
+        <Notice tone="info">{copy.addStopsFirst}</Notice>
       ) : routesPending ? (
-        <Notice tone="info">{routeSearch} · 길을 다 찾으면 내보낼 수 있어요.</Notice>
+        <Notice tone="info">{copy.routesPending(routeSearch)}</Notice>
       ) : capability.state === 'unsupported' ? (
-        <Notice tone="danger">{capability.reason}</Notice>
+        <Notice tone="danger">{capability.reason?.[language] ?? copy.unsupported}</Notice>
       ) : capability.state === 'unknown' ? (
-        <Notice tone="warning">이 브라우저에서 내보낼 수 있는지 확인하지 못했어요. 시도는 해 볼 수 있어요.</Notice>
+        <Notice tone="warning">{copy.capabilityUnknown}</Notice>
       ) : null}
 
       <div className="export-actions">
         <Button disabled={blocked} onClick={startPreview}>
-          {PREVIEW_SECONDS}초 미리보기
+          {copy.preview(PREVIEW_SECONDS)}
         </Button>
         <Button
           variant="primary"
@@ -312,12 +319,12 @@ function OutputSection() {
           loading={hasStops && !routesPending && capability.state === 'checking'}
           onClick={() => void startExport()}
         >
-          MP4 내보내기
+          {copy.exportMp4}
         </Button>
       </div>
       <p className="panel-hint">
-        {storage?.mode === 'disk' ? '큰 영상이라 저장할 위치를 먼저 골라요. ' : null}
-        내보내는 동안에는 이 탭을 화면에 띄워 두어야 해요.
+        {storage?.mode === 'disk' ? copy.pickLocationFirst : null}
+        {copy.keepTabVisible}
       </p>
 
       {job ? <ExportDialog job={job} onClose={() => setJob(null)} /> : null}

@@ -1,3 +1,6 @@
+import { getLanguage, type Language } from '../../i18n';
+import { panelMessages } from './messages';
+
 /** 75.4 -> '1:15', 3725 -> '1:02:05'. */
 export function formatClock(totalSeconds: number): string {
   const wholeSeconds = Math.max(0, Math.round(totalSeconds));
@@ -7,14 +10,15 @@ export function formatClock(totalSeconds: number): string {
   return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${paddedSeconds}` : `${minutes}:${paddedSeconds}`;
 }
 
-/** Remaining-time phrase for a progress readout: '약 1분 20초 남음'. */
-export function formatRemaining(seconds: number): string {
+/** Remaining-time phrase for a progress readout: 'About 1 min 20s left'. */
+export function formatRemaining(seconds: number, language: Language = getLanguage()): string {
+  const copy = panelMessages[language];
   const wholeSeconds = Math.round(seconds);
-  if (wholeSeconds < 1) return '곧 끝나요';
-  if (wholeSeconds < 60) return `약 ${wholeSeconds}초 남음`;
+  if (wholeSeconds < 1) return copy.almostDone;
+  if (wholeSeconds < 60) return copy.secondsLeft(wholeSeconds);
   const minutes = Math.floor(wholeSeconds / 60);
   const restSeconds = wholeSeconds % 60;
-  return restSeconds === 0 ? `약 ${minutes}분 남음` : `약 ${minutes}분 ${restSeconds}초 남음`;
+  return restSeconds === 0 ? copy.minutesLeft(minutes) : copy.minutesSecondsLeft(minutes, restSeconds);
 }
 
 export function formatBytes(bytes: number): string {

@@ -1,8 +1,13 @@
+import { distanceMeters } from '../../../core/geo';
+import type { Language } from '../../../i18n';
+import { searchLocalPlaces } from '../../../services/gazetteer';
 import type { Place } from '../../../services/geocode';
 import { placeKey } from './placeText';
 
 const STORAGE_KEY = 'mapreel:recent-places';
 export const RECENT_LIMIT = 8;
+/** An offline match for a recent place's name this close to it is the same place, only named in another language. */
+const SAME_PLACE_METERS = 10_000;
 
 function isPlace(value: unknown): value is Place {
   if (typeof value !== 'object' || value === null) return false;
@@ -26,6 +31,14 @@ export function withRecentPlace(recents: readonly Place[], place: Place): Place[
   const key = placeKey(place);
   const { name, label, lngLat, countryCode, countryName, kind } = place;
   return [{ name, label, lngLat, countryCode, countryName, kind }, ...recents.filter((recent) => placeKey(recent) !== key)].slice(0, RECENT_LIMIT);
+}
+
+/** `place` named in `language` when the offline index knows it; a place only the geocoding service found keeps its stored name.
+ *  It keeps its own position, so picking it again (or the same suggestion) still counts as the same recent place. */
+export function recentPlaceIn(place: Place, language: Language): Place {
+  const [match] = searchLocalPlaces(place.name, 1, language);
+  if (!match || match.name === place.name || distanceMeters(match.lngLat, place.lngLat) > SAME_PLACE_METERS) return place;
+  return { ...place, name: match.name, label: match.label, countryName: match.countryName };
 }
 
 export function readRecentPlaces(): Place[] {

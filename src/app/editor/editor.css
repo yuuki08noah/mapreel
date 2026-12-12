@@ -348,9 +348,9 @@
   outline-offset: 1px;
 }
 
-/* The first photo is the one pinned on the map; worth saying only when there is an order to speak of. */
+/* The first photo is the one pinned on the map; worth saying only when there is an order to speak of. The word comes from the markup, in the interface language. */
 .stop-photos__list li:first-child:not(:only-child) .stop-photos__thumb::after {
-  content: '지도';
+  content: attr(data-map-badge);
   position: absolute;
   right: 0;
   bottom: 0;
@@ -583,6 +583,36 @@
 }
 
 .menu-picker__option[aria-selected='true'] .ui-icon:last-child {
+  color: var(--color-accent);
+}
+
+.menu-picker__list[data-layout='grid']:popover-open {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  width: min(252px, calc(100vw - 16px));
+}
+
+.menu-picker__list[data-layout='grid'] .menu-picker__option {
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: var(--space-xs) 2px;
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.menu-picker__list[data-layout='grid'] .menu-picker__option span {
+  flex: none;
+  white-space: nowrap;
+}
+
+.menu-picker__list[data-layout='grid'] .menu-picker__option .ui-icon:last-child:not(:first-child) {
+  display: none;
+}
+
+.menu-picker__list[data-layout='grid'] .menu-picker__option[aria-selected='true'] {
+  background: var(--color-accent-soft);
   color: var(--color-accent);
 }
 

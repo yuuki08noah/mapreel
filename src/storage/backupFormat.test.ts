@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { newFilm } from '../core/defaults';
 import type { AudioRecord, Film, PhotoRecord } from '../core/types';
 import { BackupFileError, compressBackup, decodeBackup, decompressBackup, encodeBackup, withFreshIds, type FilmBackup } from './backupFormat';
+import { backupFileErrors } from './messages';
 
 const bytesOf = async (blob: Blob): Promise<number[]> => Array.from(new Uint8Array(await blob.arrayBuffer()));
 
@@ -69,21 +70,21 @@ describe('backup file', () => {
 
   it('refuses files that are not Mapreel backups', async () => {
     await expect(decompressBackup(new Blob(['<gpx></gpx>']))).rejects.toBeInstanceOf(BackupFileError);
-    await expect(decodeBackup(new Blob(['PK\u0003\u0004 some other archive format']))).rejects.toThrow('Mapreel 영상 파일이 아니에요');
-    await expect(decodeBackup(new Blob(['MAP']))).rejects.toThrow('Mapreel 영상 파일이 아니에요');
+    await expect(decodeBackup(new Blob(['PK\u0003\u0004 some other archive format']))).rejects.toMatchObject({ messages: backupFileErrors.notABackup });
+    await expect(decodeBackup(new Blob(['MAP']))).rejects.toMatchObject({ messages: backupFileErrors.notABackup });
   });
 
   it('reports a file that was cut short or altered as damaged', async () => {
     const container = encodeBackup(sampleBackup());
-    await expect(decodeBackup(container.slice(0, container.size - 2))).rejects.toThrow('파일이 손상');
-    await expect(decodeBackup(container.slice(0, 40))).rejects.toThrow('파일이 손상');
-    await expect(decodeBackup(containerAround({ version: 1, film: { id: 'x' }, photos: [], audio: null }))).rejects.toThrow('파일이 손상');
+    await expect(decodeBackup(container.slice(0, container.size - 2))).rejects.toMatchObject({ messages: backupFileErrors.damaged });
+    await expect(decodeBackup(container.slice(0, 40))).rejects.toMatchObject({ messages: backupFileErrors.damaged });
+    await expect(decodeBackup(containerAround({ version: 1, film: { id: 'x' }, photos: [], audio: null }))).rejects.toMatchObject({ messages: backupFileErrors.damaged });
     const stopWithoutPosition = { ...newFilm(), stops: [{ id: 's', name: '어딘가', photoIds: [] }] };
-    await expect(decodeBackup(containerAround({ version: 1, film: stopWithoutPosition, photos: [], audio: null }))).rejects.toThrow('파일이 손상');
+    await expect(decodeBackup(containerAround({ version: 1, film: stopWithoutPosition, photos: [], audio: null }))).rejects.toMatchObject({ messages: backupFileErrors.damaged });
   });
 
   it('says so when the file comes from a newer version', async () => {
-    await expect(decodeBackup(containerAround({ version: 2, somethingNew: true }))).rejects.toThrow('더 새로운 Mapreel');
+    await expect(decodeBackup(containerAround({ version: 2, somethingNew: true }))).rejects.toMatchObject({ messages: backupFileErrors.tooNew });
   });
 });
 

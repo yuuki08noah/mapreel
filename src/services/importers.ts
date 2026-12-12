@@ -2,6 +2,7 @@
 import type { parse as parseExifTags } from 'exifr';
 import type { GeoJSON } from 'geojson';
 import type { LngLat, PhotoRecord } from '../core/types';
+import { getLanguage, LocalizedError } from '../i18n';
 import { reverseGeocode, type Place } from './geocode';
 import { coordinateLabel } from './geometry';
 import { parseGoogleMapsLink } from './googleMapsUrl';
@@ -65,9 +66,10 @@ async function nameStops(stops: ImportedStop[]): Promise<void> {
 
   const groups = [...cells.values()];
   const deadline = AbortSignal.timeout(NAMING_BUDGET_MS);
+  const lang = getLanguage();
   const places = await mapWithLimit(groups, NAMING_CONCURRENCY, async (members): Promise<Place | null> => {
     try {
-      return await reverseGeocode(members[0].lngLat, { signal: deadline });
+      return await reverseGeocode(members[0].lngLat, { signal: deadline, lang });
     } catch {
       return null;
     }
@@ -211,7 +213,10 @@ export async function importPhotos(files: File[]): Promise<{ stops: ImportedStop
     }
   }
   if (photos.length === 0 && unplaced.length === 0) {
-    throw new Error('사진을 읽을 수 없습니다. JPEG, PNG, WebP 파일을 사용하세요.');
+    throw new LocalizedError({
+      en: 'Couldn’t read these photos. Use JPEG, PNG or WebP files.',
+      ko: '사진을 읽을 수 없습니다. JPEG, PNG, WebP 파일을 사용하세요.',
+    });
   }
 
   const stops: ImportedStop[] = clusterPhotos(located).map((cluster) => ({ ...cluster, name: '' }));
@@ -225,14 +230,18 @@ export async function importPhotos(files: File[]): Promise<{ stops: ImportedStop
 
 async function readTrackFile(file: File): Promise<GeoJSON> {
   if (file.size > TRACK_FILE_MAXIMUM_BYTES) {
-    throw new Error(`파일이 너무 큽니다. ${TRACK_FILE_MAXIMUM_BYTES / (1024 * 1024)}MB 이하인 파일을 사용하세요.`);
+    const maximumMegabytes = TRACK_FILE_MAXIMUM_BYTES / (1024 * 1024);
+    throw new LocalizedError({
+      en: `This file is too large. Use a file of ${maximumMegabytes} MB or less.`,
+      ko: `파일이 너무 큽니다. ${maximumMegabytes}MB 이하인 파일을 사용하세요.`,
+    });
   }
   const text = (await file.text()).trim();
   if (text.startsWith('{') || text.startsWith('[')) {
     try {
       return JSON.parse(text) as GeoJSON;
     } catch {
-      throw new Error('GeoJSON 파일을 읽을 수 없습니다.');
+      throw new LocalizedError({ en: 'Couldn’t read this GeoJSON file.', ko: 'GeoJSON 파일을 읽을 수 없습니다.' });
     }
   }
   const xml = new DOMParser().parseFromString(text, 'application/xml');
@@ -249,14 +258,17 @@ async function readTrackFile(file: File): Promise<GeoJSON> {
         break;
     }
   }
-  throw new Error('지원하지 않는 파일입니다. GPX, KML, TCX, GeoJSON 파일을 사용하세요.');
+  throw new LocalizedError({
+    en: 'This file type isn’t supported. Use a GPX, KML, TCX or GeoJSON file.',
+    ko: '지원하지 않는 파일입니다. GPX, KML, TCX, GeoJSON 파일을 사용하세요.',
+  });
 }
 
 /** GPX / KML / GeoJSON / TCX. Returns stops (waypoints, plus track endpoints no waypoint covers) and the track per leg.
  *  `legGeometries[i]` runs from stop i to stop i + 1; it is `[]` where the file has no track between them (route that leg). */
 export async function importTrack(file: File): Promise<{ stops: ImportedStop[]; legGeometries: LngLat[][] }> {
   const imported = stopsFromGeoJson(await readTrackFile(file));
-  if (imported.stops.length === 0) throw new Error('파일에 경로나 지점이 없습니다.');
+  if (imported.stops.length === 0) throw new LocalizedError({ en: 'This file has no route or points.', ko: '파일에 경로나 지점이 없습니다.' });
   await nameStops(imported.stops);
   return imported;
 }

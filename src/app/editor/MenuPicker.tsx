@@ -18,6 +18,9 @@ interface MenuPickerProps<T extends string> {
 
 const GAP = 4;
 const EDGE = 8;
+/** Longer lists (transport, vehicles) become a 3-column tile grid so the popup stays short on phones. */
+const GRID_COLUMNS = 3;
+const GRID_MIN_OPTIONS = 6;
 
 /** Compact listbox on the Popover API: top layer (never clipped by the scrolling sidebar), light dismiss and Escape for free. */
 export function MenuPicker<T extends string>({ value, options, onChange, label, prefix }: MenuPickerProps<T>) {
@@ -26,6 +29,7 @@ export function MenuPicker<T extends string>({ value, options, onChange, label, 
   const buttonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const current = options.find((option) => option.value === value) ?? options[0];
+  const isGrid = options.length >= GRID_MIN_OPTIONS;
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -56,8 +60,10 @@ export function MenuPicker<T extends string>({ value, options, onChange, label, 
     const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
     const index = items.indexOf(document.activeElement as HTMLElement);
     let next = -1;
-    if (event.key === 'ArrowDown') next = (index + 1) % items.length;
-    else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
+    if (event.key === 'ArrowDown') next = isGrid ? Math.min(items.length - 1, index + GRID_COLUMNS) : (index + 1) % items.length;
+    else if (event.key === 'ArrowUp') next = isGrid ? Math.max(0, index - GRID_COLUMNS) : (index - 1 + items.length) % items.length;
+    else if (isGrid && event.key === 'ArrowRight') next = (index + 1) % items.length;
+    else if (isGrid && event.key === 'ArrowLeft') next = (index - 1 + items.length) % items.length;
     else if (event.key === 'Home') next = 0;
     else if (event.key === 'End') next = items.length - 1;
     else if (event.key === 'Tab') event.currentTarget.hidePopover();
@@ -90,6 +96,7 @@ export function MenuPicker<T extends string>({ value, options, onChange, label, 
         role="listbox"
         aria-label={label}
         className="menu-picker__list"
+        data-layout={isGrid ? 'grid' : undefined}
         onBeforeToggle={(event) => {
           const anchor = buttonRef.current?.getBoundingClientRect();
           if (event.newState === 'open' && anchor) {

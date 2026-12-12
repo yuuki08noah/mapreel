@@ -4,6 +4,7 @@ import { AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output,
 import { CANONICAL_SHORT_SIDE, RESOLUTION_SIZE, canonicalViewport } from '../core/defaults';
 import { buildTimeline, frameAt, type Segment } from '../core/timeline';
 import type { Film } from '../core/types';
+import { LocalizedError } from '../i18n';
 import { getAudio, getPhoto, photoBitmap } from '../storage/db';
 import { renderSoundtrack } from './audio';
 import { photoDateRange, type DateRange } from './dateRange';
@@ -19,9 +20,25 @@ import { StopPhotos, type PhotoDecoder } from './stopPhotos';
 
 export type { RenderScene, SceneFactory } from './sceneStartup';
 
-const UNSUPPORTED_ENCODER_MESSAGE = '이 브라우저에서는 이 해상도로 영상을 만들 수 없습니다. 해상도를 낮추거나 최신 Chrome·Edge에서 다시 시도해 주세요.';
-const TOO_LARGE_MESSAGE = '영상이 너무 커서 이 브라우저에서는 만들 수 없어요. 해상도나 프레임 수를 낮춰 주세요.';
-const LOGO_MISSING: ExportWarning = { code: 'logo-missing', message: '로고 이미지를 찾을 수 없어요. 이대로 두면 로고 없는 영상이 만들어져요.' };
+const UNSUPPORTED_ENCODER_MESSAGE = {
+  en: 'This browser can’t make a video at this resolution. Lower the resolution, or try again in the latest Chrome or Edge.',
+  ko: '이 브라우저에서는 이 해상도로 영상을 만들 수 없습니다. 해상도를 낮추거나 최신 Chrome·Edge에서 다시 시도해 주세요.',
+};
+const TOO_LARGE_MESSAGE = {
+  en: 'This video is too large for this browser. Lower the resolution or frame rate.',
+  ko: '영상이 너무 커서 이 브라우저에서는 만들 수 없어요. 해상도나 프레임 수를 낮춰 주세요.',
+};
+const NOTHING_TO_EXPORT_MESSAGE = {
+  en: 'Nothing to export yet. Add a place first.',
+  ko: '내보낼 장면이 없습니다. 장소를 먼저 추가해 주세요.',
+};
+const LOGO_MISSING: ExportWarning = {
+  code: 'logo-missing',
+  message: {
+    en: 'Couldn’t find the logo image. If you continue, the video will have no logo.',
+    ko: '로고 이미지를 찾을 수 없어요. 이대로 두면 로고 없는 영상이 만들어져요.',
+  },
+};
 
 const PROGRESS_INTERVAL_MS = 250;
 const ETA_WINDOW_FRAMES = 120;
@@ -35,7 +52,7 @@ const PACKET_COUNT_SLACK = 1.34;
 const SHORTEST_AUDIO_PACKET_SECONDS = 0.01;
 
 function abortError(): DOMException {
-  return new DOMException('내보내기를 취소했습니다.', 'AbortError');
+  return new DOMException('Export cancelled.', 'AbortError');
 }
 
 /** Settles with `promise`, or rejects as soon as the signal aborts, so waits on tiles or the encoder cancel promptly. */
@@ -103,21 +120,21 @@ async function filmDateRange(film: Film): Promise<DateRange | null> {
 export async function renderFilm(options: ExportOptions, createScene: SceneFactory): Promise<Blob> {
   const { film, signal, onProgress } = options;
   const { settings } = film;
-  const warn = options.onWarning ?? ((warning: ExportWarning) => console.warn(warning.message));
+  const warn = options.onWarning ?? ((warning: ExportWarning) => console.warn(warning.message.en));
   const viewport = canonicalViewport(settings.aspect);
   const { width, height } = RESOLUTION_SIZE(settings.resolution, settings.aspect);
   const fps = settings.fps;
   const timeline = buildTimeline(film, viewport);
   const duration = options.limitSeconds === undefined ? timeline.duration : Math.min(timeline.duration, Math.max(0, options.limitSeconds));
   const totalFrames = Math.round(duration * fps);
-  if (totalFrames < 1) throw new Error('내보낼 장면이 없습니다. 장소를 먼저 추가해 주세요.');
+  if (totalFrames < 1) throw new LocalizedError(NOTHING_TO_EXPORT_MESSAGE);
   if (signal.aborted) throw abortError();
   if (!options.file) {
     // Refused before any work: an in-memory export this large would fail only after every frame had been rendered.
     const wantsMusic = settings.audioId !== null && settings.audioVolume > 0;
     const estimatedBytes = ((videoBitrate(width, height, fps) + (wantsMusic ? AUDIO_BITRATE : 0)) * duration) / 8;
     const inMemory = inMemoryPlanFor(estimatedBytes);
-    if (!inMemory.allowed) throw new Error(inMemory.warning ?? TOO_LARGE_MESSAGE);
+    if (!inMemory.allowed) throw new LocalizedError(inMemory.warning ?? TOO_LARGE_MESSAGE);
   }
 
   const report = (phase: ExportProgress['phase'], frame: number, eta: number | null) => onProgress({ phase, frame, totalFrames, eta });
@@ -145,7 +162,7 @@ export async function renderFilm(options: ExportOptions, createScene: SceneFacto
     const context = outputCanvas.getContext('2d', { alpha: false });
     if (!context) throw new Error('2D canvas context unavailable');
     const encoding = await abortable(pickVideoEncoding(width, height, fps), signal);
-    if (!encoding) throw new Error(UNSUPPORTED_ENCODER_MESSAGE);
+    if (!encoding) throw new LocalizedError(UNSUPPORTED_ENCODER_MESSAGE);
 
     scenePromise = startScene(createScene, {
       container: mapMount,

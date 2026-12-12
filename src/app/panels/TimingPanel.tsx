@@ -1,13 +1,15 @@
-// OWNER: panels agent. 타이밍 tab: global pace, total length, and per-stop / per-leg timing in travel order.
+// OWNER: panels agent. Timing tab: global pace, total length, and per-stop / per-leg timing in travel order.
 import { Fragment, memo, useDeferredValue, useMemo } from 'react';
 import { canonicalViewport } from '../../core/defaults';
 import { buildTimeline, frameAt } from '../../core/timeline';
 import type { Film, Leg, Stop, TravelMode } from '../../core/types';
+import { useMessages } from '../../i18n';
 import { useEditor } from '../store';
 import { Field, Icon, Section, Segmented, Slider, type IconName } from '../ui';
 import { NoFilm, PanelEmpty } from './PanelEmpty';
 import { select, setSettings, updateLeg, updateStop, useSettings } from './editorState';
 import { formatClock } from './format';
+import { panelMessages, timingMessages } from './messages';
 import './panels.css';
 
 interface TimingSummary {
@@ -26,7 +28,7 @@ function roundToHundredths(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** Reads what the timeline engine actually plays, so automatic values can be shown instead of a bare "자동". */
+/** Reads what the timeline engine actually plays, so automatic values can be shown instead of a bare "Auto". */
 function summarizeTiming(film: Film): TimingSummary | null {
   try {
     const viewport = canonicalViewport(film.settings.aspect);
@@ -49,7 +51,6 @@ function summarizeTiming(film: Film): TimingSummary | null {
   }
 }
 
-const formatSeconds = (seconds: number) => `${seconds.toFixed(1)}초`;
 const formatZoom = (zoom: number) => zoom.toFixed(1);
 const formatPace = (pace: number) => `${pace.toFixed(2)}×`;
 
@@ -60,7 +61,7 @@ const ZOOM_RANGE = { min: 1, max: 16, step: 0.5, fallback: 6 };
 interface AutoParamProps {
   /** Short visible label. */
   label: string;
-  /** Full accessible name, e.g. '서울 멈춤 시간'. */
+  /** Full accessible name, e.g. 'Pause at Seoul'. */
   name: string;
   /** null = automatic. */
   value: number | null;
@@ -71,8 +72,9 @@ interface AutoParamProps {
   onChange: (value: number | null) => void;
 }
 
-/** One number that is automatic until the user drags it; the 자동 chip hands control back to the timeline. */
+/** One number that is automatic until the user drags it; the Auto chip hands control back to the timeline. */
 function AutoParam({ label, name, value, playedValue, range, format, onChange }: AutoParamProps) {
+  const copy = useMessages(timingMessages);
   const isAutomatic = value === null;
   const shownValue = Math.max(range.min, Math.min(value ?? playedValue ?? range.fallback, range.max));
   return (
@@ -83,10 +85,10 @@ function AutoParam({ label, name, value, playedValue, range, format, onChange }:
         type="button"
         className="timing-param__auto"
         aria-pressed={isAutomatic}
-        aria-label={`${name} 자동`}
+        aria-label={copy.autoFor(name)}
         onClick={() => onChange(isAutomatic ? Math.round(shownValue / range.step) * range.step : null)}
       >
-        자동
+        {copy.auto}
       </button>
     </div>
   );
@@ -101,7 +103,10 @@ interface StopRowProps {
 }
 
 const StopRow = memo(function StopRow({ stop, index, selected, playedPause, playedZoom }: StopRowProps) {
-  const name = stop.name || `지점 ${index + 1}`;
+  const copy = useMessages(timingMessages);
+  const stopName = useMessages(panelMessages).stopName;
+  const formatSeconds = (seconds: number) => copy.seconds(seconds.toFixed(1));
+  const name = stop.name || stopName(index + 1);
   const pause = stop.pause ?? playedPause;
   return (
     <div className="timing-row" role="listitem" data-selected={selected || undefined}>
@@ -109,27 +114,22 @@ const StopRow = memo(function StopRow({ stop, index, selected, playedPause, play
         <span className="timing-row__badge">{index + 1}</span>
         <span className="timing-row__name">{name}</span>
         <span className="timing-row__summary">
-          {stop.pause === null ? '자동' : null}
+          {stop.pause === null ? copy.auto : null}
           {pause === undefined ? null : <span className="timing-row__value">{formatSeconds(pause)}</span>}
         </span>
         <Icon name="chevron" size={14} className="timing-row__chevron" />
       </button>
       {selected ? (
         <div className="timing-row__body">
-          <AutoParam label="멈춤" name={`${name} 멈춤 시간`} value={stop.pause} playedValue={playedPause} range={PAUSE_RANGE} format={formatSeconds} onChange={(pause) => updateStop(index, { pause })} />
-          <AutoParam label="줌" name={`${name} 줌`} value={stop.zoom} playedValue={playedZoom} range={ZOOM_RANGE} format={formatZoom} onChange={(zoom) => updateStop(index, { zoom })} />
+          <AutoParam label={copy.pause} name={copy.pauseFor(name)} value={stop.pause} playedValue={playedPause} range={PAUSE_RANGE} format={formatSeconds} onChange={(pause) => updateStop(index, { pause })} />
+          <AutoParam label={copy.zoom} name={copy.zoomFor(name)} value={stop.zoom} playedValue={playedZoom} range={ZOOM_RANGE} format={formatZoom} onChange={(zoom) => updateStop(index, { zoom })} />
         </div>
       ) : null}
     </div>
   );
 });
 
-const MODE_ICON: Record<TravelMode, IconName> = { flight: 'plane', drive: 'car', bike: 'bike', walk: 'walk', train: 'train', sea: 'boat', line: 'line' };
-const CAMERA_OPTIONS: { value: Leg['camera']; label: string }[] = [
-  { value: 'auto', label: '자동' },
-  { value: 'follow', label: '따라가기' },
-  { value: 'overview', label: '전체보기' },
-];
+const MODE_ICON: Record<TravelMode, IconName> = { flight: 'plane', drive: 'car', bus: 'bus', bike: 'bike', walk: 'walk', train: 'train', sea: 'boat', line: 'line' };
 
 interface LegRowProps {
   leg: Leg;
@@ -142,6 +142,13 @@ interface LegRowProps {
 }
 
 const LegRow = memo(function LegRow({ leg, index, fromName, toName, selected, playedDuration, playedZoom }: LegRowProps) {
+  const copy = useMessages(timingMessages);
+  const formatSeconds = (seconds: number) => copy.seconds(seconds.toFixed(1));
+  const cameraOptions: { value: Leg['camera']; label: string }[] = [
+    { value: 'auto', label: copy.auto },
+    { value: 'follow', label: copy.follow },
+    { value: 'overview', label: copy.overview },
+  ];
   const name = `${fromName} → ${toName}`;
   const duration = leg.duration ?? playedDuration;
   return (
@@ -152,18 +159,18 @@ const LegRow = memo(function LegRow({ leg, index, fromName, toName, selected, pl
         </span>
         <span className="timing-row__name">{name}</span>
         <span className="timing-row__summary">
-          {leg.duration === null ? '자동' : null}
+          {leg.duration === null ? copy.auto : null}
           {duration === undefined ? null : <span className="timing-row__value">{formatSeconds(duration)}</span>}
         </span>
         <Icon name="chevron" size={14} className="timing-row__chevron" />
       </button>
       {selected ? (
         <div className="timing-row__body">
-          <AutoParam label="시간" name={`${name} 이동 시간`} value={leg.duration} playedValue={playedDuration} range={LEG_DURATION_RANGE} format={formatSeconds} onChange={(duration) => updateLeg(index, { duration })} />
-          <AutoParam label="줌" name={`${name} 줌`} value={leg.zoom} playedValue={playedZoom} range={ZOOM_RANGE} format={formatZoom} onChange={(zoom) => updateLeg(index, { zoom })} />
+          <AutoParam label={copy.time} name={copy.travelTimeFor(name)} value={leg.duration} playedValue={playedDuration} range={LEG_DURATION_RANGE} format={formatSeconds} onChange={(duration) => updateLeg(index, { duration })} />
+          <AutoParam label={copy.zoom} name={copy.zoomFor(name)} value={leg.zoom} playedValue={playedZoom} range={ZOOM_RANGE} format={formatZoom} onChange={(zoom) => updateLeg(index, { zoom })} />
           <div className="timing-param timing-param--wide">
-            <span className="timing-param__label">카메라</span>
-            <Segmented size="sm" label={`${name} 카메라`} value={leg.camera} options={CAMERA_OPTIONS} onChange={(camera) => updateLeg(index, { camera })} />
+            <span className="timing-param__label">{copy.camera}</span>
+            <Segmented size="sm" label={copy.cameraFor(name)} value={leg.camera} options={cameraOptions} onChange={(camera) => updateLeg(index, { camera })} />
           </div>
         </div>
       ) : null}
@@ -174,20 +181,21 @@ const LegRow = memo(function LegRow({ leg, index, fromName, toName, selected, pl
 const PACE_KEYS = ['pace'] as const;
 
 function PaceSection({ duration }: { duration: number | null }) {
+  const copy = useMessages(timingMessages);
   const settings = useSettings(PACE_KEYS);
   if (!settings) return null;
   return (
-    <Section title="속도">
+    <Section title={copy.speed}>
       <div className="timing-total">
-        <span className="timing-total__label">총 길이</span>
+        <span className="timing-total__label">{copy.totalLength}</span>
         <output className="timing-total__value">{duration === null ? '—' : formatClock(duration)}</output>
       </div>
-      <Field label="재생 속도" hint="지점·구간 시간은 1× 기준이에요.">
+      <Field label={copy.playbackSpeed} hint={copy.speedHint}>
         <div className="timing-pace">
-          <Slider label="재생 속도" value={settings.pace} min={0.5} max={2} step={0.05} format={formatPace} onChange={(pace) => setSettings({ pace })} />
+          <Slider label={copy.playbackSpeed} value={settings.pace} min={0.5} max={2} step={0.05} format={formatPace} onChange={(pace) => setSettings({ pace })} />
           <div className="timing-pace__ends" aria-hidden="true">
-            <span>느리게</span>
-            <span>빠르게</span>
+            <span>{copy.slower}</span>
+            <span>{copy.faster}</span>
           </div>
         </div>
       </Field>
@@ -196,6 +204,8 @@ function PaceSection({ duration }: { duration: number | null }) {
 }
 
 export function TimingPanel() {
+  const copy = useMessages(timingMessages);
+  const { stopName, noStopsTitle } = useMessages(panelMessages);
   const film = useEditor((state) => state.film);
   const selection = useEditor((state) => state.selection);
   // The readouts may lag a frame behind the sliders; building the timeline must never block a drag.
@@ -209,11 +219,11 @@ export function TimingPanel() {
     <div className="panel">
       <PaceSection duration={summary ? summary.duration : null} />
       {film.stops.length === 0 ? (
-        <PanelEmpty icon="clock" title="아직 지점이 없어요" offerRouteTab>
-          경로에 지점을 추가하면 지점마다 멈추는 시간과 줌을 정할 수 있어요.
+        <PanelEmpty icon="clock" title={noStopsTitle} offerRouteTab>
+          {copy.noStopsText}
         </PanelEmpty>
       ) : (
-        <Section title="지점과 구간">
+        <Section title={copy.stopsAndLegs}>
           <div className="timing-list" role="list">
             {film.stops.map((stop, index) => {
               const leg = film.legs[index];
@@ -225,8 +235,8 @@ export function TimingPanel() {
                     <LegRow
                       leg={leg}
                       index={index}
-                      fromName={stop.name || `지점 ${index + 1}`}
-                      toName={nextStop.name || `지점 ${index + 2}`}
+                      fromName={stop.name || stopName(index + 1)}
+                      toName={nextStop.name || stopName(index + 2)}
                       selected={index === selectedLeg}
                       playedDuration={summary?.legDuration[index]}
                       playedZoom={summary?.legZoom[index]}

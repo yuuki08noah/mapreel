@@ -15,9 +15,27 @@ export interface SoundtrackSource {
 }
 
 const WARNINGS = {
-  missing: { code: 'audio-missing', message: '음악 파일을 찾을 수 없어요. 이대로 두면 소리 없는 영상이 만들어져요.' },
-  unsupported: { code: 'audio-unsupported', message: '이 브라우저는 영상에 음악을 넣을 수 없어요. 이대로 두면 소리 없는 영상이 만들어져요.' },
-  undecodable: { code: 'audio-undecodable', message: '음악 파일을 읽을 수 없어요. 이대로 두면 소리 없는 영상이 만들어져요.' },
+  missing: {
+    code: 'audio-missing',
+    message: {
+      en: 'Couldn’t find the music file. If you continue, the video will have no sound.',
+      ko: '음악 파일을 찾을 수 없어요. 이대로 두면 소리 없는 영상이 만들어져요.',
+    },
+  },
+  unsupported: {
+    code: 'audio-unsupported',
+    message: {
+      en: 'This browser can’t add music to the video. If you continue, the video will have no sound.',
+      ko: '이 브라우저는 영상에 음악을 넣을 수 없어요. 이대로 두면 소리 없는 영상이 만들어져요.',
+    },
+  },
+  undecodable: {
+    code: 'audio-undecodable',
+    message: {
+      en: 'Couldn’t read the music file. If you continue, the video will have no sound.',
+      ko: '음악 파일을 읽을 수 없어요. 이대로 두면 소리 없는 영상이 만들어져요.',
+    },
+  },
 } as const satisfies Record<string, ExportWarning>;
 
 /**

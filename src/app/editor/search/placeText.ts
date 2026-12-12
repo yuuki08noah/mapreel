@@ -1,4 +1,6 @@
+import { getLanguage, messagesFor, type Language } from '../../../i18n';
 import type { Place } from '../../../services/geocode';
+import { searchMessages, type PlaceKind } from './messages';
 
 /** Consonants and vowels an IME shows before they join into a syllable ("도ㅋ" on the way to "도쿄"). */
 const TRAILING_JAMO = /[\u1100-\u11ff\u3130-\u318f]+$/;
@@ -22,61 +24,61 @@ export function isRelatedQuery(shown: string, current: string): boolean {
   return from !== '' && (to.startsWith(from) || from.startsWith(to));
 }
 
-const KIND_LABELS: Record<string, string> = {
-  city: '도시',
-  town: '도시',
-  municipality: '도시',
-  village: '마을',
-  hamlet: '마을',
-  suburb: '동네',
-  neighbourhood: '동네',
-  quarter: '동네',
-  borough: '지역',
-  city_district: '지역',
-  district: '지역',
-  county: '지역',
-  state: '지역',
-  province: '지역',
-  region: '지역',
-  country: '나라',
-  airport: '공항',
-  aerodrome: '공항',
-  terminal: '공항',
-  station: '역',
-  halt: '역',
-  island: '섬',
-  islet: '섬',
-  archipelago: '섬',
-  peak: '산',
-  volcano: '산',
-  beach: '해변',
-  park: '공원',
-  national_park: '공원',
-  nature_reserve: '공원',
-  garden: '공원',
-  attraction: '명소',
-  viewpoint: '명소',
-  theme_park: '명소',
-  museum: '명소',
-  gallery: '명소',
-  monument: '명소',
-  memorial: '명소',
-  castle: '명소',
-  ruins: '명소',
-  temple: '명소',
-  place_of_worship: '명소',
-  zoo: '명소',
-  aquarium: '명소',
-  tower: '명소',
-  hotel: '숙소',
-  hostel: '숙소',
-  guest_house: '숙소',
-  motel: '숙소',
-  restaurant: '식당',
-  cafe: '카페',
+const PLACE_KINDS: Record<string, PlaceKind> = {
+  city: 'city',
+  town: 'city',
+  municipality: 'city',
+  village: 'village',
+  hamlet: 'village',
+  suburb: 'neighborhood',
+  neighbourhood: 'neighborhood',
+  quarter: 'neighborhood',
+  borough: 'region',
+  city_district: 'region',
+  district: 'region',
+  county: 'region',
+  state: 'region',
+  province: 'region',
+  region: 'region',
+  country: 'country',
+  airport: 'airport',
+  aerodrome: 'airport',
+  terminal: 'airport',
+  station: 'station',
+  halt: 'station',
+  island: 'island',
+  islet: 'island',
+  archipelago: 'island',
+  peak: 'mountain',
+  volcano: 'mountain',
+  beach: 'beach',
+  park: 'park',
+  national_park: 'park',
+  nature_reserve: 'park',
+  garden: 'park',
+  attraction: 'attraction',
+  viewpoint: 'attraction',
+  theme_park: 'attraction',
+  museum: 'attraction',
+  gallery: 'attraction',
+  monument: 'attraction',
+  memorial: 'attraction',
+  castle: 'attraction',
+  ruins: 'attraction',
+  temple: 'attraction',
+  place_of_worship: 'attraction',
+  zoo: 'attraction',
+  aquarium: 'attraction',
+  tower: 'attraction',
+  hotel: 'lodging',
+  hostel: 'lodging',
+  guest_house: 'lodging',
+  motel: 'lodging',
+  restaurant: 'restaurant',
+  cafe: 'cafe',
 };
 
-/** Where the place is, without repeating its name: "일본", "Alabama, 미국", "지요다구, 일본". */
+/** Where the place is, without repeating its name: "Japan", "Alabama, United States", "Chiyoda, Japan". */
 function placeContext(place: Place): string {
   for (const separator of [' · ', ', ']) {
     const lead = place.name + separator;
@@ -86,10 +88,11 @@ function placeContext(place: Place): string {
   return place.countryName && place.countryName !== place.name ? place.countryName : '';
 }
 
-/** The grey line under a place name: "일본 · 도시", "대한민국 · 공항". Empty when nothing beyond the name is known. */
-export function placeSubtitle(place: Place): string {
+/** The grey line under a place name: "Japan · City", "South Korea · Airport". Empty when nothing beyond the name is known. */
+export function placeSubtitle(place: Place, language: Language = getLanguage()): string {
   const context = placeContext(place);
-  const kind = place.kind ? KIND_LABELS[place.kind] : undefined;
+  const placeKind = place.kind ? PLACE_KINDS[place.kind] : undefined;
+  const kind = placeKind ? messagesFor(searchMessages, language).kinds[placeKind] : undefined;
   if (context === '') return kind ?? '';
   return kind ? `${context} · ${kind}` : context;
 }

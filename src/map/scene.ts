@@ -13,6 +13,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 import type { Film, FilmSettings, Leg, LngLat, MapStyleId, PhotoResolver, Stop } from '../core/types';
 import type { FrameState } from '../core/timeline';
+import type { Language } from '../i18n';
 import type { RasterImage } from './canvas';
 import type * as classicDetail from './classicDetail';
 import { loadCountryAtlas, type CountryAtlas } from './countries';
@@ -55,20 +56,21 @@ setWorkerUrl(workerUrl);
 
 export interface MapStyleInfo {
   id: MapStyleId;
-  label: string;
-  /** true when the style needs network tiles (classic is fully local). */
+  /** Picker name in each UI language. */
+  label: Record<Language, string>;
+  /** True when the overview needs network tiles; atlas basemaps load only close-up detail remotely. */
   remote: boolean;
   /** Small preview swatch color for the picker. */
   swatch: string;
 }
 
 export const MAP_STYLES: MapStyleInfo[] = [
-  { id: 'classic', label: '기본', remote: false, swatch: '#9fd0ee' },
-  { id: 'light', label: '밝게', remote: true, swatch: '#e8e9e6' },
-  { id: 'dark', label: '어둡게', remote: true, swatch: '#1d1f24' },
-  { id: 'liberty', label: '상세', remote: true, swatch: '#f3dfa8' },
-  { id: 'satellite', label: '위성', remote: true, swatch: '#2f5d46' },
-  { id: 'outdoor', label: '지형', remote: true, swatch: '#b9d8a0' },
+  { id: 'dark', label: { en: 'Dark', ko: '어두운 지도' }, remote: false, swatch: '#0c1722' },
+  { id: 'light', label: { en: 'Light', ko: '밝은 지도' }, remote: false, swatch: '#dce6eb' },
+  { id: 'classic', label: { en: 'Classic', ko: '클래식' }, remote: false, swatch: '#9fd0ee' },
+  { id: 'liberty', label: { en: 'Detailed', ko: '상세 지도' }, remote: true, swatch: '#f3dfa8' },
+  { id: 'satellite', label: { en: 'Satellite', ko: '위성' }, remote: true, swatch: '#2f5d46' },
+  { id: 'outdoor', label: { en: 'Outdoor', ko: '아웃도어' }, remote: true, swatch: '#b9d8a0' },
 ];
 
 export interface SceneOptions {
@@ -1047,15 +1049,11 @@ export class MapScene {
 
   // ---- classic close-up -----------------------------------------------------------------------
 
-  /**
-   * The classic style is drawn from a bundled world atlas that turns coarse when the camera gets close. The first
-   * time it does, coastlines, borders, roads and place names are layered on from vector tiles. Until then, and
-   * whenever those tiles cannot be reached, the atlas is the whole map.
-   */
   private readonly syncDetail = (): void => {
-    // Tiles kept from an earlier visit raise no event when the camera returns to them.
+    // Cached tiles raise no event when the camera returns to them.
     if (this.detailState === 'added') this.revealDetail();
-    if (this.detailState !== 'off' || !this.ready || this.base.id !== 'classic') return;
+    const colors = this.base.palette.atlas;
+    if (this.detailState !== 'off' || !this.ready || !colors) return;
     if (this.mapInstance.getZoom() < CLASSIC_DETAIL_MIN_ZOOM || performance.now() < this.detailRetryAt) return;
     this.detailState = 'loading';
     const style = this.base;
@@ -1064,11 +1062,11 @@ export class MapScene {
       .then((detail) => {
         this.detail = detail;
         if (this.destroyed || !this.ready || this.base !== style || this.detailState !== 'loading') return;
-        detail.addClassicDetail(this.mapInstance, this.settings.labelLanguage);
+        detail.addClassicDetail(this.mapInstance, this.settings.labelLanguage, colors);
         this.detailState = 'added';
       })
       .catch((error: unknown) => {
-        console.warn('close-up map detail is unavailable; the classic style stays as it is', error);
+        console.warn('close-up map detail is unavailable; the atlas stays as it is', error);
         this.dropDetail();
       })
       .finally(() => {

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { newFilm } from '../core/defaults';
 import type { Film, Leg, LngLat, PhotoRecord, Stop, TravelMode } from '../core/types';
+import { setLanguage } from '../i18n';
 import type { Place } from '../services/geocode';
-import { greatCirclePath } from '../services/geometry';
+import { flightArcPath, greatCirclePath } from '../services/geometry';
 import { directPath, routeLeg } from '../services/routing';
 import { deletePhotos, saveFilm, savePhotos } from '../storage/db';
 import { editorSession, recoverDrafts, routeName, routeSearchLabel, saveNow, straightLegCount, useEditor, whenSaved } from './store';
@@ -306,10 +307,11 @@ describe('playback while routes load', () => {
     addPlace(seoul());
     addPlace(tokyo());
     addPlace(paris());
-    expect(routeSearchLabel(film())).toBe('길 찾는 중 0/2');
+    expect(routeSearchLabel(film())).toBe('Finding routes 0/2');
 
     await answer(requests[1], [[139.76, 35.68], [2.35, 48.86]]);
-    expect(routeSearchLabel(film())).toBe('길 찾는 중 1/2');
+    expect(routeSearchLabel(film())).toBe('Finding routes 1/2');
+    expect(routeSearchLabel(film(), 'ko')).toBe('길 찾는 중 1/2');
     await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]], true);
 
     expect(routeSearchLabel(film())).toBeNull();
@@ -356,10 +358,13 @@ describe('playback while routes load', () => {
   });
 });
 
-describe('flight arcs', () => {
-  function flightLeg(id: string, from: Stop, to: Stop, geometry: LngLat[], extra?: Partial<Leg>): Leg {
-    return { id, from: from.id, to: to.id, mode: 'flight', vehicle: 'plane', geometry, status: 'ok', duration: null, zoom: null, camera: 'auto', ...extra };
+describe('routes from older builds', () => {
+  const VEHICLES = { flight: 'plane', sea: 'boat', train: 'train' } as const;
+
+  function routedLeg(id: string, from: Stop, to: Stop, mode: keyof typeof VEHICLES, geometry: LngLat[], extra?: Partial<Leg>): Leg {
+    return { id, from: from.id, to: to.id, mode, vehicle: VEHICLES[mode], geometry, status: 'ok', duration: null, zoom: null, camera: 'auto', ...extra };
   }
+  const flightLeg = (id: string, from: Stop, to: Stop, geometry: LngLat[], extra?: Partial<Leg>): Leg => routedLeg(id, from, to, 'flight', geometry, extra);
 
   it('gives a flight still on the old great circle the current arc when the film opens: saved, not an undo step', async () => {
     const stops = [stopAt('서울', [126.98, 37.57]), stopAt('도쿄', [139.76, 35.68]), stopAt('파리', [2.35, 48.86]), stopAt('런던', [-0.12, 51.5])];
@@ -388,6 +393,60 @@ describe('flight arcs', () => {
     vi.mocked(saveFilm).mockClear();
     await useEditor.getState().openFilm(stored.id);
     await vi.advanceTimersByTimeAsync(500);
+    expect(saveFilm).not.toHaveBeenCalled();
+  });
+
+  it('redraws a flight older builds drew on an arc through closed airspace', async () => {
+    const stops = [stopAt('서울', [126.98, 37.57]), stopAt('베이징', [116.4, 39.9])];
+    const [seoul, beijing] = stops.map((stop) => stop.lngLat);
+    const stored: Film = { ...newFilm('비행'), stops, legs: [flightLeg('arc', stops[0], stops[1], flightArcPath(seoul, beijing))] };
+    storedFilms.set(stored.id, stored);
+
+    await useEditor.getState().openFilm(stored.id);
+
+    expect(film().legs[0]).toMatchObject({ geometry: directPath(seoul, beijing, 'flight'), routeVersion: 2 });
+    expect(film().legs[0].geometry).not.toEqual(flightArcPath(seoul, beijing));
+    expect(useEditor.getState().canUndo).toBe(false);
+    expect(requests).toHaveLength(0);
+  });
+
+  it('routes again a boat still on the great circle and a train routed by road when the film opens: saved, not an undo step', async () => {
+    const stops = [stopAt('부산', [129.0081, 35.097]), stopAt('제주', [126.5219, 33.5101]), stopAt('목포', [126.3958, 34.8068]), stopAt('서울', [126.98, 37.57]), stopAt('대전', [127.38, 36.35])];
+    const lngLats = stops.map((stop) => stop.lngLat);
+    const lanes: LngLat[] = [lngLats[1], [126.2, 34.0], lngLats[2]];
+    const railway: LngLat[] = [lngLats[3], [127.1, 36.9], lngLats[4]];
+    const stored: Film = {
+      ...newFilm('배와 기차'),
+      stops,
+      legs: [
+        routedLeg('great circle', stops[0], stops[1], 'sea', greatCirclePath(lngLats[0], lngLats[1])),
+        routedLeg('lanes', stops[1], stops[2], 'sea', lanes, { routeVersion: 2 }),
+        routedLeg('road', stops[2], stops[3], 'train', [lngLats[2], [126.9, 35.9], lngLats[3]]),
+        routedLeg('railway', stops[3], stops[4], 'train', railway, { routeVersion: 2 }),
+      ],
+    };
+    storedFilms.set(stored.id, stored);
+
+    await useEditor.getState().openFilm(stored.id);
+
+    expect(requests.map((request) => request.mode)).toEqual(['sea', 'train']);
+    expect(film().legs.map((leg) => leg.status)).toEqual(['pending', 'ok', 'pending', 'ok']);
+    const sailed: LngLat[] = [lngLats[0], [128.3, 34.2], lngLats[1]];
+    const railed: LngLat[] = [lngLats[2], [126.8, 36.0], lngLats[3]];
+    await answer(requests[0], sailed);
+    await answer(requests[1], railed);
+    expect(film().legs.map((leg) => leg.geometry)).toEqual([sailed, lanes, railed, railway]);
+    expect(useEditor.getState().canUndo).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(storedFilms.get(stored.id)).toMatchObject({
+      legs: [{ geometry: sailed, routeVersion: 2 }, { geometry: lanes }, { geometry: railed, routeVersion: 2 }, { geometry: railway }],
+    });
+
+    requests.length = 0;
+    vi.mocked(saveFilm).mockClear();
+    await useEditor.getState().openFilm(stored.id);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(requests).toHaveLength(0);
     expect(saveFilm).not.toHaveBeenCalled();
   });
 });
@@ -718,7 +777,7 @@ describe('automatic name', () => {
   it('follows the route as stops come, go and are renamed', async () => {
     await openUnnamedFilm();
     const { addPlace, removeStop, updateStop } = useEditor.getState();
-    expect(film().name).toBe('새 여행');
+    expect(film().name).toBe('New trip');
 
     addPlace(seoul());
     expect(film().name).toBe('서울');
@@ -727,19 +786,44 @@ describe('automatic name', () => {
     addPlace(paris());
     addPlace(place('런던', -0.12, 51.5));
     addPlace(place('뉴욕', -74, 40.7));
-    expect(film().name).toBe('서울 → 뉴욕 외 3곳');
+    expect(film().name).toBe('서울 → 뉴욕 + 3 more');
 
     removeStop(4);
-    expect(film().name).toBe('서울 → 런던 외 2곳');
+    expect(film().name).toBe('서울 → 런던 + 2 more');
     updateStop(0, { name: '인천' });
-    expect(film().name).toBe('인천 → 런던 외 2곳');
+    expect(film().name).toBe('인천 → 런던 + 2 more');
   });
 
   it('names a round trip after where it went, not where it started', () => {
     const names = (...stops: string[]) => routeName(stops.map((name) => ({ name })));
-    expect(names('서울', '부산', '서울')).toBe('서울 → 부산');
-    expect(names('서울', '부산', '제주', '서울')).toBe('서울 → 제주 외 1곳');
-    expect(names('서울', '서울')).toBe('서울 → 서울');
+    expect(names('Seoul', 'Busan', 'Seoul')).toBe('Seoul → Busan');
+    expect(names('Seoul', 'Busan', 'Jeju', 'Seoul')).toBe('Seoul → Jeju + 1 more');
+    expect(names('Seoul', 'Seoul')).toBe('Seoul → Seoul');
+    expect(routeName([{ name: '서울' }, { name: '부산' }, { name: '제주' }, { name: '서울' }], 'ko')).toBe('서울 → 제주 외 1곳');
+  });
+
+  it('names the route in the interface language of the moment, and leaves the name alone on a switch until the stops change', async () => {
+    setLanguage('ko');
+    try {
+      await openUnnamedFilm();
+      const { addPlace } = useEditor.getState();
+      expect(film().name).toBe('새 여행');
+      addPlace(seoul());
+      addPlace(tokyo());
+      addPlace(paris());
+      expect(film().name).toBe('서울 → 파리 외 1곳');
+
+      setLanguage('en');
+      const filmId = film().id;
+      useEditor.getState().closeFilm();
+      await whenSaved();
+      await useEditor.getState().openFilm(filmId);
+      expect(film().name).toBe('서울 → 파리 외 1곳');
+      addPlace(place('런던', -0.12, 51.5));
+      expect(film().name).toBe('서울 → 런던 + 2 more');
+    } finally {
+      setLanguage('en');
+    }
   });
 
   it('stops following the route once the user renames the film, until that rename is undone', async () => {
@@ -758,22 +842,28 @@ describe('automatic name', () => {
     undo();
     expect(film()).toMatchObject({ name: '서울 → 도쿄', autoName: true });
     addPlace(paris());
-    expect(film().name).toBe('서울 → 파리 외 1곳');
+    expect(film().name).toBe('서울 → 파리 + 1 more');
   });
 
   it('renames a film that kept the old default name when it is opened, and leaves a film the user named alone', async () => {
     const stops = [stopAt('서울', [126.98, 37.57]), stopAt('부산', [129.07, 35.18])];
     const untouched: Film = { ...newFilm('새 영상'), stops };
     delete untouched.autoName;
+    const untitled: Film = { ...newFilm('새 여행'), stops };
+    delete untitled.autoName;
     const named: Film = { ...newFilm('제주 여행'), stops };
     delete named.autoName;
     storedFilms.set(untouched.id, untouched);
+    storedFilms.set(untitled.id, untitled);
     storedFilms.set(named.id, named);
 
     await useEditor.getState().openFilm(untouched.id);
     expect(film()).toMatchObject({ name: '서울 → 부산', autoName: true });
     await vi.advanceTimersByTimeAsync(500);
     expect(storedFilms.get(untouched.id)).toMatchObject({ name: '서울 → 부산', autoName: true });
+
+    await useEditor.getState().openFilm(untitled.id);
+    expect(film()).toMatchObject({ name: '서울 → 부산', autoName: true });
 
     await useEditor.getState().openFilm(named.id);
     expect(film().name).toBe('제주 여행');
@@ -785,7 +875,7 @@ describe('automatic name', () => {
     const storage = stubLocalStorage();
     await openUnnamedFilm();
     const lastFilm = () => JSON.parse(storage.get('mapreel:lastFilm') as string) as unknown;
-    expect(lastFilm()).toEqual({ id: film().id, name: '새 여행' });
+    expect(lastFilm()).toEqual({ id: film().id, name: 'New trip' });
 
     useEditor.getState().addPlace(seoul());
     useEditor.getState().addPlace(tokyo());

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <!-- Source of public/og-image.png: open in Chrome headless at 1200×630 and screenshot it (oklch colours and the
+       npm-installed Space Grotesk need Chromium). The globe is the landing page's at 1.0125×; the plane sits 80% along its route. -->
+  <style>
+    @font-face {
+      font-family: 'Space Grotesk Variable';
+      font-weight: 300 700;
+      src: url('../node_modules/@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2') format('woff2-variations');
+    }
+    .background { fill: oklch(16% 0.012 255); }
+    .display { font-family: 'Space Grotesk Variable', system-ui, sans-serif; fill: oklch(96% 0.006 255); }
+    .wordmark { font-size: 34px; font-weight: 600; letter-spacing: -0.04em; }
+    .wordmark__mark { color: oklch(68% 0.19 36); }
+    .headline { font-size: 60px; font-weight: 700; letter-spacing: -0.04em; }
+    .note { font-family: system-ui, -apple-system, 'Helvetica Neue', sans-serif; font-size: 24px; letter-spacing: -0.01em; fill: oklch(74% 0.014 255); }
+    .globe__ocean { fill: oklch(21% 0.022 255); }
+    .globe__land { fill: oklch(30% 0.026 255); stroke: oklch(38% 0.026 255); stroke-width: 0.8; stroke-linejoin: round; }
+    .globe__grid { fill: none; stroke: oklch(37% 0.026 255 / 0.48); stroke-width: 0.8; }
+    .globe__rim { fill: none; stroke: oklch(56% 0.034 255); stroke-width: 0.8; }
+    .globe__shade-clear { stop-color: oklch(21% 0.022 255 / 0); }
+    .globe__shade-dark { stop-color: oklch(12% 0.016 255 / 0.72); }
+    .globe__route { fill: none; stroke: oklch(68% 0.19 36); stroke-width: 2.5; stroke-linecap: round; }
+    .globe__stop { fill: oklch(68% 0.19 36); stroke: oklch(16% 0.012 255); stroke-width: 3; }
+    .globe__stop-ring { fill: none; stroke: oklch(68% 0.19 36); stroke-width: 1; opacity: 0.4; }
+    .globe__label { font-family: 'Space Grotesk Variable', system-ui, sans-serif; font-size: 17px; font-weight: 500; letter-spacing: 0.02em; fill: oklch(96% 0.006 255); }
+    .globe__plane { fill: oklch(96% 0.006 255); stroke: oklch(16% 0.012 255); stroke-width: 1.5; stroke-linejoin: round; }
+    .globe__compass { fill: none; stroke: oklch(56% 0.034 255); stroke-width: 1; }
+    .globe__compass-label { font-family: 'Space Grotesk Variable', system-ui, sans-serif; font-size: 11px; fill: oklch(74% 0.014 255); }
+  </style>
+  <rect class="background" width="1200" height="630" />
+
+  <svg x="442" y="-24" width="810" height="678.375" viewBox="0 0 800 670">
+    <defs>
+      <clipPath id="globe-clip"><circle cx="410" cy="335" r="294" /></clipPath>
+      <linearGradient id="globe-shade" x1="0" y1="0" x2="1" y2="0.9"><stop class="globe__shade-clear" offset="0.35" /><stop class="globe__shade-dark" offset="1" /></linearGradient>
+    </defs>
+    <circle class="globe__ocean" cx="410" cy="335" r="294" />
+    <g clip-path="url(#globe-clip)">
+      <g class="globe__grid" transform="rotate(-16 410 335)">
+        <ellipse cx="410" cy="335" rx="100" ry="294" /><ellipse cx="410" cy="335" rx="215" ry="294" />
+        <ellipse cx="410" cy="335" rx="294" ry="95" /><ellipse cx="410" cy="335" rx="294" ry="202" />
+        <path d="M116 335h588M410 41v588M160 184c144 100 354 100 500 0M160 486c144-100 354-100 500 0" />
+      </g>
+      <g class="globe__land">
+        <path d="m143 315 18-28 25-10 8-26 24-6 14-23 22 8 13-21-8-18 13-29 18 8-3 27 16 13 20-8 6-24-16-12 16-22 28 2 14-13 24 8 13-10 26 10 13 17 28-5 18 13 23-4 17 12 25-3 26 13 19-2 18 15 30 5 8 19 23 3 14 27 26 7 12 24-14 20-32-6-13 11-25-3-8 19-20 2-8 21-20 13-7 27-18 12-19-19-12-38-20-16-17 12-2 29-21 1-9-24-20-13-26 12-30-17-7-19-30-9-18 9-25-12-19 13-9 25-22 4-12-16-28 3-19-12-17 15-19-1-12-19-25 13-17-7-15 6-10-15-12 10-9-15Z" />
+        <path d="m200 359 27-15 30 7 15-7 22 16 30 4 16 29-7 29 13 24-18 28-4 35-25 37-19-1-15-22-7-28-23-19-5-26-21-14-12-24-17-11-8-22Z" />
+        <path d="m325 469 8 12-4 29-11 16-7-12 6-28Z" />
+        <path d="m624 441 16-15 20 12 18-7 23 13 19 27-5 18-30 5-23-8-21 10-15-19Z" />
+        <path d="m623 331 8 6 3 16-9 14-5-8 4-13Zm-19 29 7 13-6 20-8-5Zm-42 41 22 1 11 8 22-2 12 11-15 5-26-6-21-6Z" />
+        <path d="m245 156-6-24 12-16 13 7 2 20-11 18Zm-39 49 8-9 5 7-3 18-10-2Z" />
+      </g>
+      <circle cx="410" cy="335" r="294" fill="url(#globe-shade)" />
+    </g>
+    <circle class="globe__rim" cx="410" cy="335" r="294" />
+    <path class="globe__route" d="M171 348C212 211 337 187 399 286C460 150 590 145 657 299" />
+    <circle class="globe__stop-ring" cx="171" cy="348" r="12" /><circle class="globe__stop" cx="171" cy="348" r="5" />
+    <circle class="globe__stop-ring" cx="399" cy="286" r="12" /><circle class="globe__stop" cx="399" cy="286" r="5" />
+    <circle class="globe__stop-ring" cx="657" cy="299" r="12" /><circle class="globe__stop" cx="657" cy="299" r="5" />
+    <text class="globe__label" x="145" y="388" text-anchor="middle">Lisbon</text>
+    <text class="globe__label" x="399" y="328" text-anchor="middle">Istanbul</text>
+    <text class="globe__label" x="687" y="341" text-anchor="middle">Seoul</text>
+    <g class="globe__plane" transform="translate(574.12 197.09) rotate(28.59)"><path d="M17 0 3-5-4-17-8-17-5-4-14-5-18-10-21-10-18 0-21 10-18 10-14 5-5 4-8 17-4 17 3 5Z" /></g>
+    <g transform="translate(703 87)"><path class="globe__compass" d="M0 0v34m-17-17h34m-17-9-4 9 4 9 4-9Z" /><text class="globe__compass-label" x="0" y="-10" text-anchor="middle">N</text></g>
+  </svg>
+
+  <g class="wordmark__mark" transform="translate(72 126) scale(1.1875)"><path d="M3 24V9l13 10L29 9v15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" /><circle cx="3" cy="9" r="2.5" fill="currentColor" /><circle cx="29" cy="9" r="2.5" fill="currentColor" /></g>
+  <text class="display wordmark" x="122" y="157">Mapreel</text>
+  <text class="display headline" x="70"><tspan x="70" y="270">Turn your trips</tspan><tspan x="70" y="344">into animated</tspan><tspan x="70" y="418">map videos.</tspan></text>
+  <text class="note" x="72" y="500">Free · No watermark · Up to 4K MP4</text>
+</svg>

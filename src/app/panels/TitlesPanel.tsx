@@ -1,9 +1,10 @@
-// OWNER: panels agent. 자막 tab: title card text, font, intro/outro cards and their design, distance stats, logo watermark, per-stop captions.
+// OWNER: panels agent. Titles tab: title card text, font, intro/outro cards and their design, distance stats, logo watermark, per-stop captions.
 import { memo, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { canonicalViewport, uid } from '../../core/defaults';
 import type { FrameState, Timeline } from '../../core/timeline';
 import type { CardDesign, Corner, FilmSettings, FontId, PhotoRecord, Stop } from '../../core/types';
+import { useLanguage, useMessages } from '../../i18n';
 import { photoDateRange } from '../../render/dateRange';
 import { drawOverlay } from '../../render/overlay';
 import { makeThumb } from '../../services/importers';
@@ -12,24 +13,27 @@ import { useEditor } from '../store';
 import { Button, ChoiceGrid, Field, Icon, IconButton, Notice, Section, Segmented, Slider, TextInput, Toggle } from '../ui';
 import { NoFilm, PanelEmpty } from './PanelEmpty';
 import { setSettings, updateStop, useSettings } from './editorState';
+import { panelMessages, titlesMessages } from './messages';
 import './panels.css';
+
+type TitlesMessages = (typeof titlesMessages)['en'];
 
 interface FontOption {
   value: FontId;
   label: string;
   /** CSS family registered by the fontsource package. */
   family: string;
-  note: string;
+  note: keyof TitlesMessages['fontNotes'];
   /** Registers the @font-face rules; the browser then fetches only the unicode subsets actually drawn. */
   load: () => Promise<unknown>;
 }
 
 const FONT_OPTIONS: FontOption[] = [
-  { value: 'Inter', label: 'Inter', family: "'Inter Variable'", note: '산세리프', load: () => import('@fontsource-variable/inter') },
-  { value: 'Space Grotesk', label: 'Space Grotesk', family: "'Space Grotesk Variable'", note: '지오메트릭', load: () => import('@fontsource-variable/space-grotesk') },
-  { value: 'Fraunces', label: 'Fraunces', family: "'Fraunces Variable'", note: '세리프', load: () => import('@fontsource-variable/fraunces') },
-  { value: 'JetBrains Mono', label: 'JetBrains Mono', family: "'JetBrains Mono Variable'", note: '고정폭', load: () => import('@fontsource-variable/jetbrains-mono') },
-  { value: 'Noto Sans KR', label: 'Noto Sans KR', family: "'Noto Sans KR Variable'", note: '한글 본고딕', load: () => import('@fontsource-variable/noto-sans-kr') },
+  { value: 'Inter', label: 'Inter', family: "'Inter Variable'", note: 'sansSerif', load: () => import('@fontsource-variable/inter') },
+  { value: 'Space Grotesk', label: 'Space Grotesk', family: "'Space Grotesk Variable'", note: 'geometric', load: () => import('@fontsource-variable/space-grotesk') },
+  { value: 'Fraunces', label: 'Fraunces', family: "'Fraunces Variable'", note: 'serif', load: () => import('@fontsource-variable/fraunces') },
+  { value: 'JetBrains Mono', label: 'JetBrains Mono', family: "'JetBrains Mono Variable'", note: 'monospace', load: () => import('@fontsource-variable/jetbrains-mono') },
+  { value: 'Noto Sans KR', label: 'Noto Sans KR', family: "'Noto Sans KR Variable'", note: 'korean', load: () => import('@fontsource-variable/noto-sans-kr') },
 ];
 
 const TEXT_KEYS = ['title', 'subtitle'] as const;
@@ -45,18 +49,8 @@ const UNIT_OPTIONS: { value: FilmSettings['units']; label: string }[] = [
   { value: 'mi', label: 'mi' },
 ];
 
-const CARD_DESIGN_OPTIONS: { value: CardDesign; label: string }[] = [
-  { value: 'minimal', label: '미니멀' },
-  { value: 'bold', label: '볼드' },
-  { value: 'postcard', label: '엽서' },
-];
-
-const CORNER_OPTIONS: { value: Corner; label: string }[] = [
-  { value: 'top-left', label: '왼쪽 위' },
-  { value: 'top-right', label: '오른쪽 위' },
-  { value: 'bottom-left', label: '왼쪽 아래' },
-  { value: 'bottom-right', label: '오른쪽 아래' },
-];
+const CARD_DESIGNS: readonly CardDesign[] = ['minimal', 'bold', 'postcard'];
+const CORNERS: readonly Corner[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right'];
 
 /** Long side of a thumbnail canvas in device pixels; CSS scales it to the picker's column. */
 const CARD_PREVIEW_LONG_SIDE = 264;
@@ -74,21 +68,23 @@ const LOGO_MAX_PIXELS = 1024;
 const LOGO_SIZE_RANGE = { min: 5, max: 30 };
 
 function TextSection() {
+  const copy = useMessages(titlesMessages);
   const settings = useSettings(TEXT_KEYS);
   if (!settings) return null;
   return (
-    <Section title="제목과 부제">
-      <Field label="제목">
-        <TextInput label="제목" value={settings.title} placeholder="예: 일본 종단 여행" maxLength={80} onChange={(title) => setSettings({ title })} />
+    <Section title={copy.titleAndSubtitle}>
+      <Field label={copy.title}>
+        <TextInput label={copy.title} value={settings.title} placeholder={copy.titlePlaceholder} maxLength={80} onChange={(title) => setSettings({ title })} />
       </Field>
-      <Field label="부제">
-        <TextInput label="부제" value={settings.subtitle} placeholder="예: 2026년 봄" maxLength={120} onChange={(subtitle) => setSettings({ subtitle })} />
+      <Field label={copy.subtitle}>
+        <TextInput label={copy.subtitle} value={settings.subtitle} placeholder={copy.subtitlePlaceholder} maxLength={120} onChange={(subtitle) => setSettings({ subtitle })} />
       </Field>
     </Section>
   );
 }
 
 function FontSection() {
+  const copy = useMessages(titlesMessages);
   const settings = useSettings(FONT_KEYS);
 
   useEffect(() => {
@@ -100,10 +96,10 @@ function FontSection() {
 
   if (!settings) return null;
   return (
-    <Section title="글꼴">
+    <Section title={copy.font}>
       <ChoiceGrid
         className="font-list"
-        label="글꼴"
+        label={copy.font}
         columns={1}
         value={settings.font}
         options={FONT_OPTIONS}
@@ -113,7 +109,7 @@ function FontSection() {
             <span className="font-option__name" style={{ '--font-preview': option.family } as CSSProperties}>
               {option.label}
             </span>
-            <span className="font-option__note">{option.note}</span>
+            <span className="font-option__note">{copy.fontNotes[option.note]}</span>
             <span className="font-option__check">{selected ? <Icon name="check" size={14} /> : null}</span>
           </span>
         )}
@@ -143,6 +139,7 @@ function paintPreviewBackdrop(context: CanvasRenderingContext2D, width: number, 
 /** The film's own intro card in one design, drawn by the same overlay code as the preview and the export. */
 const CardDesignThumb = memo(function CardDesignThumb({ design }: { design: CardDesign }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const language = useLanguage();
   const preview = useSettings(CARD_PREVIEW_KEYS);
   const filmName = useEditor((state) => state.film?.name);
   const stops = useEditor((state) => state.film?.stops);
@@ -168,7 +165,7 @@ const CardDesignThumb = memo(function CardDesignThumb({ design }: { design: Card
     paintPreviewBackdrop(context, width, height, preview.lineColor);
     try {
       drawOverlay(context, {
-        film: { ...film, settings: { ...film.settings, cardDesign: design, title: film.settings.title || film.name || '여행 제목' } },
+        film: { ...film, settings: { ...film.settings, cardDesign: design, title: film.settings.title || film.name || titlesMessages[language].previewTitle } },
         timeline: CARD_PREVIEW_TIMELINE,
         frame: CARD_PREVIEW_FRAME,
         width,
@@ -181,31 +178,33 @@ const CardDesignThumb = memo(function CardDesignThumb({ design }: { design: Card
     } catch (error) {
       console.warn(`Card design thumbnail could not be drawn: ${design}`, error);
     }
-  }, [design, preview, filmName, stops, photos, fontsLoaded, width, height]);
+  }, [design, preview, filmName, stops, photos, fontsLoaded, width, height, language]);
 
   return <canvas ref={canvasRef} width={width} height={height} aria-hidden="true" />;
 });
 
 function CardSection() {
+  const copy = useMessages(titlesMessages);
   const settings = useSettings(CARD_KEYS);
   if (!settings) return null;
   const titleIsEmpty = settings.title.trim() === '';
   const cardsAreOff = !settings.intro && !settings.outro;
+  const designOptions = CARD_DESIGNS.map((design) => ({ value: design, label: copy.cardDesigns[design] }));
   return (
-    <Section title="카드">
+    <Section title={copy.cards}>
       <Toggle
-        label="인트로 카드"
-        hint={settings.intro && titleIsEmpty ? '제목을 입력해야 인트로 카드가 나와요.' : '시작할 때 제목과 부제를 보여 줘요.'}
+        label={copy.introCard}
+        hint={settings.intro && titleIsEmpty ? copy.introNeedsTitle : copy.introHint}
         checked={settings.intro}
         onChange={(intro) => setSettings({ intro })}
       />
-      <Toggle label="아웃트로 카드" hint="끝날 때 여행을 요약해 보여 줘요." checked={settings.outro} onChange={(outro) => setSettings({ outro })} />
+      <Toggle label={copy.outroCard} hint={copy.outroHint} checked={settings.outro} onChange={(outro) => setSettings({ outro })} />
       <div className="card-designs" inert={cardsAreOff} data-disabled={cardsAreOff || undefined}>
         <ChoiceGrid
-          label="카드 디자인"
+          label={copy.cardDesign}
           columns={3}
           value={settings.cardDesign}
-          options={CARD_DESIGN_OPTIONS}
+          options={designOptions}
           onChange={(cardDesign) => setSettings({ cardDesign })}
           renderOption={(option, selected) => (
             <span className="card-design">
@@ -222,14 +221,15 @@ function CardSection() {
           )}
         />
       </div>
-      <p className="panel-hint">{cardsAreOff ? '카드를 켜면 디자인을 고를 수 있어요.' : '인트로와 아웃트로에 같은 디자인이 쓰여요.'}</p>
+      <p className="panel-hint">{cardsAreOff ? copy.cardsOffHint : copy.sameDesignHint}</p>
     </Section>
   );
 }
 
 /** Four corners of the frame as one radio group shaped like the frame itself. */
 function CornerPicker({ label, value, disabled = false, onChange }: { label: string; value: Corner; disabled?: boolean; onChange: (corner: Corner) => void }) {
-  const selected = CORNER_OPTIONS.find((option) => option.value === value);
+  const cornerNames = useMessages(titlesMessages).corners;
+  const options = CORNERS.map((corner) => ({ value: corner, label: cornerNames[corner] }));
   return (
     <div className="corner-field" inert={disabled} data-disabled={disabled || undefined}>
       <ChoiceGrid
@@ -237,26 +237,27 @@ function CornerPicker({ label, value, disabled = false, onChange }: { label: str
         label={label}
         columns={2}
         value={value}
-        options={CORNER_OPTIONS}
+        options={options}
         onChange={onChange}
         renderOption={(option) => <span className="corner-picker__cell" data-corner={option.value} />}
       />
-      <span className="corner-field__value">{selected?.label}</span>
+      <span className="corner-field__value">{cornerNames[value]}</span>
     </div>
   );
 }
 
 function StatsSection() {
+  const copy = useMessages(titlesMessages);
   const settings = useSettings(STATS_KEYS);
   if (!settings) return null;
   return (
-    <Section title="통계">
-      <Toggle label="이동 거리 표시" hint="지금까지 이동한 거리를 화면에 보여 줘요." checked={settings.showStats} onChange={(showStats) => setSettings({ showStats })} />
-      <Field label="단위" layout="row">
-        <Segmented label="거리 단위" value={settings.units} options={UNIT_OPTIONS} disabled={!settings.showStats} onChange={(units) => setSettings({ units })} />
+    <Section title={copy.stats}>
+      <Toggle label={copy.showDistance} hint={copy.showDistanceHint} checked={settings.showStats} onChange={(showStats) => setSettings({ showStats })} />
+      <Field label={copy.units} layout="row">
+        <Segmented label={copy.distanceUnits} value={settings.units} options={UNIT_OPTIONS} disabled={!settings.showStats} onChange={(units) => setSettings({ units })} />
       </Field>
-      <Field label="위치" layout="row" hint="지점 자막은 비어 있는 아래쪽 모서리로 옮겨 가요.">
-        <CornerPicker label="통계 위치" value={settings.statsCorner} disabled={!settings.showStats} onChange={(statsCorner) => setSettings({ statsCorner })} />
+      <Field label={copy.position} layout="row" hint={copy.statsPositionHint}>
+        <CornerPicker label={copy.statsPosition} value={settings.statsCorner} disabled={!settings.showStats} onChange={(statsCorner) => setSettings({ statsCorner })} />
       </Field>
     </Section>
   );
@@ -295,11 +296,12 @@ function useLogoPreview(logoId: string | null): LogoPreview | null {
 }
 
 function LogoSection() {
+  const copy = useMessages(titlesMessages);
   const settings = useSettings(LOGO_KEYS);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachAttemptRef = useRef(0);
   const [busy, setBusy] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [failure, setFailure] = useState<'logoSaveFailed' | 'logoUnreadable' | null>(null);
   const preview = useLogoPreview(settings?.logoId ?? null);
   if (!settings) return null;
 
@@ -309,8 +311,8 @@ function LogoSection() {
     if (!filmId) return;
     const attempt = ++attachAttemptRef.current;
     setBusy(true);
-    setErrorMessage(null);
-    let failure: string | null = null;
+    setFailure(null);
+    let nextFailure: 'logoSaveFailed' | 'logoUnreadable' | null = null;
     try {
       const { thumb, width, height } = await makeThumb(file, LOGO_MAX_PIXELS);
       const stored = Math.min(1, LOGO_MAX_PIXELS / Math.max(width, height));
@@ -321,20 +323,20 @@ function LogoSection() {
         else await deletePhotos([record.id]);
       } catch (error) {
         console.error('Saving the logo failed', error);
-        failure = '로고를 저장하지 못했어요. 브라우저 저장 공간을 확인한 뒤 다시 시도해 주세요.';
+        nextFailure = 'logoSaveFailed';
       }
     } catch {
-      failure = '이미지로 읽을 수 없는 파일이에요. PNG, JPG, WebP 파일을 골라 주세요.';
+      nextFailure = 'logoUnreadable';
     }
     if (attempt !== attachAttemptRef.current) return;
-    setErrorMessage(failure);
+    setFailure(nextFailure);
     setBusy(false);
   };
 
   const missing = preview !== null && 'missing' in preview;
   const sharesStatsCorner = settings.showStats && settings.logoCorner === settings.statsCorner;
   return (
-    <Section title="로고">
+    <Section title={copy.logo}>
       <input
         ref={fileInputRef}
         hidden
@@ -349,25 +351,25 @@ function LogoSection() {
       {settings.logoId === null ? (
         <>
           <Button icon="upload" block loading={busy} onClick={() => fileInputRef.current?.click()}>
-            로고 올리기
+            {copy.uploadLogo}
           </Button>
-          {errorMessage ? null : <p className="panel-hint">영상 모서리에 워터마크로 들어가요. 배경이 투명한 PNG가 잘 어울려요.</p>}
+          {failure ? null : <p className="panel-hint">{copy.logoHint}</p>}
         </>
       ) : (
         <>
           <div className="logo-track">
             <span className="logo-track__thumb">{preview && 'url' in preview ? <img src={preview.url} alt="" /> : <Icon name="photo" size={16} />}</span>
-            <span className="logo-track__name">{preview && 'name' in preview ? preview.name : '로고'}</span>
-            <IconButton icon="upload" label="다른 이미지로 바꾸기" size="sm" disabled={busy} onClick={() => fileInputRef.current?.click()} />
-            <IconButton icon="trash" label="로고 빼기" size="sm" disabled={busy} onClick={() => setSettings({ logoId: null })} />
+            <span className="logo-track__name">{preview && 'name' in preview ? preview.name : copy.logo}</span>
+            <IconButton icon="upload" label={copy.replaceLogo} size="sm" disabled={busy} onClick={() => fileInputRef.current?.click()} />
+            <IconButton icon="trash" label={copy.removeLogo} size="sm" disabled={busy} onClick={() => setSettings({ logoId: null })} />
           </div>
-          {missing ? <Notice tone="warning">로고 이미지를 찾을 수 없어요. 다시 올려 주세요.</Notice> : null}
-          <Field label="위치" layout="row" hint={sharesStatsCorner ? '통계와 같은 모서리라 바로 옆에 놓여요.' : undefined}>
-            <CornerPicker label="로고 위치" value={settings.logoCorner} onChange={(logoCorner) => setSettings({ logoCorner })} />
+          {missing ? <Notice tone="warning">{copy.logoMissing}</Notice> : null}
+          <Field label={copy.position} layout="row" hint={sharesStatsCorner ? copy.sharesStatsCorner : undefined}>
+            <CornerPicker label={copy.logoPosition} value={settings.logoCorner} onChange={(logoCorner) => setSettings({ logoCorner })} />
           </Field>
-          <Field label="크기" layout="row">
+          <Field label={copy.size} layout="row">
             <Slider
-              label="로고 크기"
+              label={copy.logoSize}
               value={Math.round(settings.logoSize * 100)}
               min={LOGO_SIZE_RANGE.min}
               max={LOGO_SIZE_RANGE.max}
@@ -378,38 +380,42 @@ function LogoSection() {
           </Field>
         </>
       )}
-      {errorMessage ? <Notice tone="danger">{errorMessage}</Notice> : null}
+      {failure ? <Notice tone="danger">{copy[failure]}</Notice> : null}
     </Section>
   );
 }
 
 const CaptionRow = memo(function CaptionRow({ stop, index }: { stop: Stop; index: number }) {
-  const name = stop.name || `지점 ${index + 1}`;
+  const copy = useMessages(titlesMessages);
+  const { stopName } = useMessages(panelMessages);
+  const name = stop.name || stopName(index + 1);
   return (
     <div className="caption-row">
       <span className="caption-row__badge" aria-hidden="true">
         {index + 1}
       </span>
       <Field label={name}>
-        <TextInput label={`${name} 자막`} value={stop.caption ?? ''} placeholder="자막 없음" maxLength={120} onChange={(caption) => updateStop(index, { caption })} />
+        <TextInput label={copy.captionFor(name)} value={stop.caption ?? ''} placeholder={copy.noCaption} maxLength={120} onChange={(caption) => updateStop(index, { caption })} />
       </Field>
     </div>
   );
 });
 
 function CaptionSection() {
+  const copy = useMessages(titlesMessages);
+  const { noStopsTitle } = useMessages(panelMessages);
   const stops = useEditor((state) => state.film?.stops);
   if (!stops) return null;
   if (stops.length === 0) {
     return (
-      <PanelEmpty icon="pin" title="아직 지점이 없어요" offerRouteTab>
-        경로에 지점을 추가하면 지점마다 자막을 달 수 있어요.
+      <PanelEmpty icon="pin" title={noStopsTitle} offerRouteTab>
+        {copy.noStopsText}
       </PanelEmpty>
     );
   }
   return (
-    <Section title="지점 자막">
-      <p className="panel-hint">해당 지점에 머무는 동안 화면에 나와요.</p>
+    <Section title={copy.stopCaptions}>
+      <p className="panel-hint">{copy.captionHint}</p>
       <div className="caption-list">
         {stops.map((stop, index) => (
           <CaptionRow key={stop.id} stop={stop} index={index} />

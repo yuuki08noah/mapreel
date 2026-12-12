@@ -16,10 +16,17 @@ describe('formatClock', () => {
 
 describe('formatRemaining', () => {
   it('drops the seconds part on whole minutes', () => {
-    expect(formatRemaining(0.2)).toBe('곧 끝나요');
-    expect(formatRemaining(12.3)).toBe('약 12초 남음');
-    expect(formatRemaining(120)).toBe('약 2분 남음');
-    expect(formatRemaining(80)).toBe('약 1분 20초 남음');
+    expect(formatRemaining(0.2, 'en')).toBe('Almost done');
+    expect(formatRemaining(12.3, 'en')).toBe('About 12s left');
+    expect(formatRemaining(120, 'en')).toBe('About 2 min left');
+    expect(formatRemaining(80, 'en')).toBe('About 1 min 20s left');
+  });
+
+  it('reads the same in Korean', () => {
+    expect(formatRemaining(0.2, 'ko')).toBe('곧 끝나요');
+    expect(formatRemaining(12.3, 'ko')).toBe('약 12초 남음');
+    expect(formatRemaining(120, 'ko')).toBe('약 2분 남음');
+    expect(formatRemaining(80, 'ko')).toBe('약 1분 20초 남음');
   });
 });
 

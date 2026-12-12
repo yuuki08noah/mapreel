@@ -1,11 +1,13 @@
-// OWNER: panels agent. 스타일 tab: map style, colour themes, map options, route line, visited-country fill.
+// OWNER: panels agent. Style tab: map style, colour themes, map options, route line, visited-country fill.
 import type { CSSProperties } from 'react';
 import type { FilmSettings, LabelLanguage, MapStyleId } from '../../core/types';
+import { useLanguage, useMessages, type Language } from '../../i18n';
 import { MAP_STYLES } from '../../map/scene';
 import { useEditor } from '../store';
 import { ChoiceGrid, ColorInput, Field, Icon, Section, Segmented, Slider, Toggle } from '../ui';
 import { NoFilm } from './PanelEmpty';
 import { setSettings, useSettings } from './editorState';
+import { styleMessages } from './messages';
 import './panels.css';
 
 interface MapStyleOption {
@@ -17,16 +19,6 @@ interface MapStyleOption {
   dark: boolean;
 }
 
-/** Used only if the map module publishes no MAP_STYLES. */
-const FALLBACK_MAP_STYLES: { id: MapStyleId; label: string; remote: boolean; swatch: string }[] = [
-  { id: 'classic', label: '기본', remote: false, swatch: '#9fd0ee' },
-  { id: 'light', label: '밝게', remote: true, swatch: '#e8e9e6' },
-  { id: 'dark', label: '어둡게', remote: true, swatch: '#1d1f24' },
-  { id: 'liberty', label: '상세', remote: true, swatch: '#f3dfa8' },
-  { id: 'satellite', label: '위성', remote: true, swatch: '#2f5d46' },
-  { id: 'outdoor', label: '지형', remote: true, swatch: '#b9d8a0' },
-];
-
 function isDarkHexColor(color: string): boolean {
   const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
   if (!match) return false;
@@ -34,17 +26,21 @@ function isDarkHexColor(color: string): boolean {
   return luminance < 110;
 }
 
-const MAP_STYLE_OPTIONS: MapStyleOption[] = (MAP_STYLES.length > 0 ? MAP_STYLES : FALLBACK_MAP_STYLES).map((style) => ({
-  value: style.id,
-  label: style.label,
-  swatch: style.swatch,
-  remote: style.remote,
-  dark: isDarkHexColor(style.swatch),
-}));
+function mapStyleOptions(language: Language): MapStyleOption[] {
+  return MAP_STYLES.map((style) => ({
+    value: style.id,
+    label: style.label[language],
+    swatch: style.swatch,
+    remote: style.remote,
+    dark: isDarkHexColor(style.swatch),
+  }));
+}
+
+/** Built once per language so the picker keeps stable options between renders. */
+const MAP_STYLE_OPTIONS: Record<Language, MapStyleOption[]> = { en: mapStyleOptions('en'), ko: mapStyleOptions('ko') };
 
 interface ColorTheme {
-  id: string;
-  name: string;
+  id: keyof (typeof styleMessages)['en']['themeNames'];
   style: MapStyleId;
   lineColor: string;
   pointColor: string;
@@ -52,12 +48,12 @@ interface ColorTheme {
 }
 
 const COLOR_THEMES: ColorTheme[] = [
-  { id: 'coral', name: '코랄', style: 'classic', lineColor: '#ff5a36', pointColor: '#ffffff', countryFillColor: '#ffb347' },
-  { id: 'midnight', name: '한밤', style: 'dark', lineColor: '#5ad1ff', pointColor: '#eaf8ff', countryFillColor: '#27507a' },
-  { id: 'paper', name: '종이', style: 'light', lineColor: '#1f2937', pointColor: '#ffffff', countryFillColor: '#d6d3c9' },
-  { id: 'forest', name: '숲', style: 'outdoor', lineColor: '#e4572e', pointColor: '#fff8e7', countryFillColor: '#7fb069' },
-  { id: 'sunset', name: '노을', style: 'liberty', lineColor: '#ef476f', pointColor: '#fff1d6', countryFillColor: '#ffd166' },
-  { id: 'aurora', name: '오로라', style: 'satellite', lineColor: '#7cffb2', pointColor: '#ffffff', countryFillColor: '#3ddc97' },
+  { id: 'coral', style: 'classic', lineColor: '#ff5a36', pointColor: '#ffffff', countryFillColor: '#ffb347' },
+  { id: 'midnight', style: 'dark', lineColor: '#5ad1ff', pointColor: '#eaf8ff', countryFillColor: '#27507a' },
+  { id: 'paper', style: 'light', lineColor: '#1f2937', pointColor: '#ffffff', countryFillColor: '#d6d3c9' },
+  { id: 'forest', style: 'outdoor', lineColor: '#e4572e', pointColor: '#fff8e7', countryFillColor: '#7fb069' },
+  { id: 'sunset', style: 'liberty', lineColor: '#ef476f', pointColor: '#fff1d6', countryFillColor: '#ffd166' },
+  { id: 'aurora', style: 'satellite', lineColor: '#7cffb2', pointColor: '#ffffff', countryFillColor: '#3ddc97' },
 ];
 
 const MAP_STYLE_KEYS = ['style', 'lineColor', 'lineStyle', 'pointColor'] as const;
@@ -69,32 +65,21 @@ const COUNTRY_KEYS = ['countryFill', 'countryFillColor', 'style'] as const;
 /** The map draws the visited-country layer on these styles only (see FilmSettings.countryFill). */
 const COUNTRY_FILL_STYLES: readonly MapStyleId[] = ['classic', 'light', 'dark'];
 
-const PROJECTION_OPTIONS: { value: FilmSettings['projection']; label: string }[] = [
-  { value: 'globe', label: '지구본' },
-  { value: 'mercator', label: '평면' },
-];
-const LINE_STYLE_OPTIONS: { value: FilmSettings['lineStyle']; label: string }[] = [
-  { value: 'solid', label: '실선' },
-  { value: 'dashed', label: '점선' },
-];
-const LABEL_LANGUAGE_OPTIONS: { value: LabelLanguage; label: string }[] = [
-  { value: 'ko', label: '한국어' },
-  { value: 'en', label: 'English' },
-  { value: 'local', label: '현지어' },
-];
-
 function MapStyleSection() {
+  const language = useLanguage();
+  const copy = styleMessages[language];
   const settings = useSettings(MAP_STYLE_KEYS);
   if (!settings) return null;
-  const selectedOption = MAP_STYLE_OPTIONS.find((option) => option.value === settings.style);
+  const options = MAP_STYLE_OPTIONS[language];
+  const selectedOption = options.find((option) => option.value === settings.style);
   const previewColors = { '--style-line': settings.lineColor, '--style-point': settings.pointColor } as CSSProperties;
   return (
-    <Section title="지도 스타일">
+    <Section title={copy.mapStyle}>
       <div style={previewColors} data-line-style={settings.lineStyle}>
         <ChoiceGrid
-          label="지도 스타일"
+          label={copy.mapStyle}
           value={settings.style}
-          options={MAP_STYLE_OPTIONS}
+          options={options}
           columns={3}
           onChange={(style) => setSettings({ style })}
           renderOption={(option, selected) => (
@@ -117,19 +102,20 @@ function MapStyleSection() {
           )}
         />
       </div>
-      <p className="panel-hint">{selectedOption?.remote ? '이 스타일은 지도 타일을 인터넷에서 불러와요.' : '이 스타일은 인터넷 없이도 그려져요.'}</p>
+      <p className="panel-hint">{selectedOption?.remote ? copy.remoteStyleHint : copy.localStyleHint}</p>
     </Section>
   );
 }
 
 function ThemeSection() {
+  const copy = useMessages(styleMessages);
   const settings = useSettings(THEME_KEYS);
   if (!settings) return null;
   return (
-    <Section title="색 테마">
+    <Section title={copy.colorThemes}>
       <div className="theme-grid">
         {COLOR_THEMES.map((theme) => {
-          const styleAvailable = MAP_STYLE_OPTIONS.some((option) => option.value === theme.style);
+          const styleAvailable = MAP_STYLES.some((style) => style.id === theme.style);
           const applied =
             settings.lineColor === theme.lineColor &&
             settings.pointColor === theme.pointColor &&
@@ -155,32 +141,42 @@ function ThemeSection() {
                 <span style={{ '--theme-dot': theme.countryFillColor } as CSSProperties} />
                 <span style={{ '--theme-dot': theme.pointColor } as CSSProperties} />
               </span>
-              <span className="theme-chip__name">{theme.name}</span>
+              <span className="theme-chip__name">{copy.themeNames[theme.id]}</span>
             </button>
           );
         })}
       </div>
-      <p className="panel-hint">지도 스타일과 선·지점·국가 색을 한 번에 바꿔요.</p>
+      <p className="panel-hint">{copy.themeHint}</p>
     </Section>
   );
 }
 
 function MapOptionsSection() {
+  const copy = useMessages(styleMessages);
   const settings = useSettings(MAP_OPTION_KEYS);
   if (!settings) return null;
+  const projectionOptions: { value: FilmSettings['projection']; label: string }[] = [
+    { value: 'globe', label: copy.globe },
+    { value: 'mercator', label: copy.flat },
+  ];
+  const labelLanguageOptions: { value: LabelLanguage; label: string }[] = [
+    { value: 'ko', label: copy.labelKorean },
+    { value: 'en', label: copy.labelEnglish },
+    { value: 'local', label: copy.labelLocal },
+  ];
   return (
-    <Section title="지도">
-      <Field label="투영" layout="row">
-        <Segmented label="투영" value={settings.projection} options={PROJECTION_OPTIONS} onChange={(projection) => setSettings({ projection })} />
+    <Section title={copy.map}>
+      <Field label={copy.projection} layout="row">
+        <Segmented label={copy.projection} value={settings.projection} options={projectionOptions} onChange={(projection) => setSettings({ projection })} />
       </Field>
-      <Toggle label="3D 지형" hint="카메라를 기울여 산과 계곡을 입체로 보여 줘요." checked={settings.terrain3d} onChange={(terrain3d) => setSettings({ terrain3d })} />
-      <Toggle label="미니어처" hint="위아래를 흐리게 해 모형처럼 보이게 해요." checked={settings.tiltShift} onChange={(tiltShift) => setSettings({ tiltShift })} />
-      <Toggle label="지명 표시" checked={settings.showLabels} onChange={(showLabels) => setSettings({ showLabels })} />
-      <Field label="지명 언어" layout="row" hint={settings.labelLanguage === 'local' ? '그 나라에서 쓰는 이름 그대로 보여 줘요.' : undefined}>
+      <Toggle label={copy.terrain} hint={copy.terrainHint} checked={settings.terrain3d} onChange={(terrain3d) => setSettings({ terrain3d })} />
+      <Toggle label={copy.miniature} hint={copy.miniatureHint} checked={settings.tiltShift} onChange={(tiltShift) => setSettings({ tiltShift })} />
+      <Toggle label={copy.showLabels} checked={settings.showLabels} onChange={(showLabels) => setSettings({ showLabels })} />
+      <Field label={copy.labelLanguage} layout="row" hint={settings.labelLanguage === 'local' ? copy.labelLocalHint : undefined}>
         <Segmented
-          label="지명 언어"
+          label={copy.labelLanguage}
           value={settings.labelLanguage}
-          options={LABEL_LANGUAGE_OPTIONS}
+          options={labelLanguageOptions}
           disabled={!settings.showLabels}
           onChange={(labelLanguage) => setSettings({ labelLanguage })}
         />
@@ -190,41 +186,48 @@ function MapOptionsSection() {
 }
 
 function RouteSection() {
+  const copy = useMessages(styleMessages);
   const settings = useSettings(ROUTE_KEYS);
   if (!settings) return null;
+  const lineStyleOptions: { value: FilmSettings['lineStyle']; label: string }[] = [
+    { value: 'solid', label: copy.solid },
+    { value: 'dashed', label: copy.dashed },
+  ];
   return (
-    <Section title="경로">
-      <Field label="선 색" layout="row">
-        <ColorInput label="경로 선 색" value={settings.lineColor} onChange={(lineColor) => setSettings({ lineColor })} />
+    <Section title={copy.route}>
+      <Field label={copy.lineColor} layout="row">
+        <ColorInput label={copy.routeLineColor} value={settings.lineColor} onChange={(lineColor) => setSettings({ lineColor })} />
       </Field>
-      <Field label="선 굵기" layout="row">
-        <Slider label="경로 선 굵기" value={settings.lineWidth} min={1} max={12} step={0.5} format={(width) => `${width}px`} onChange={(lineWidth) => setSettings({ lineWidth })} />
+      <Field label={copy.lineWidth} layout="row">
+        <Slider label={copy.routeLineWidth} value={settings.lineWidth} min={1} max={12} step={0.5} format={(width) => `${width}px`} onChange={(lineWidth) => setSettings({ lineWidth })} />
       </Field>
-      <Field label="선 모양" layout="row">
-        <Segmented label="경로 선 모양" value={settings.lineStyle} options={LINE_STYLE_OPTIONS} onChange={(lineStyle) => setSettings({ lineStyle })} />
+      <Field label={copy.lineStyle} layout="row">
+        <Segmented label={copy.routeLineStyle} value={settings.lineStyle} options={lineStyleOptions} onChange={(lineStyle) => setSettings({ lineStyle })} />
       </Field>
-      <Field label="지점 색" layout="row">
-        <ColorInput label="지점 색" value={settings.pointColor} onChange={(pointColor) => setSettings({ pointColor })} />
+      <Field label={copy.pointColor} layout="row">
+        <ColorInput label={copy.pointColor} value={settings.pointColor} onChange={(pointColor) => setSettings({ pointColor })} />
       </Field>
     </Section>
   );
 }
 
 function CountrySection() {
+  const language = useLanguage();
+  const copy = styleMessages[language];
   const settings = useSettings(COUNTRY_KEYS);
   if (!settings) return null;
-  const supportedNames = MAP_STYLE_OPTIONS.filter((option) => COUNTRY_FILL_STYLES.includes(option.value)).map((option) => option.label);
+  const supportedNames = MAP_STYLE_OPTIONS[language].filter((option) => COUNTRY_FILL_STYLES.includes(option.value)).map((option) => option.label);
   const shownOnCurrentStyle = COUNTRY_FILL_STYLES.includes(settings.style);
   return (
-    <Section title="방문 국가">
+    <Section title={copy.visitedCountries}>
       <Toggle
-        label="방문 국가 채우기"
-        hint={shownOnCurrentStyle ? '지나간 나라를 색으로 칠해요.' : `지금 지도 스타일에서는 보이지 않아요. ${supportedNames.join('·')} 스타일에서 보여요.`}
+        label={copy.fillVisitedCountries}
+        hint={shownOnCurrentStyle ? copy.fillHint : copy.fillHiddenOnStyle(supportedNames)}
         checked={settings.countryFill}
         onChange={(countryFill) => setSettings({ countryFill })}
       />
-      <Field label="채우기 색" layout="row">
-        <ColorInput label="방문 국가 채우기 색" value={settings.countryFillColor} disabled={!settings.countryFill} onChange={(countryFillColor) => setSettings({ countryFillColor })} />
+      <Field label={copy.fillColor} layout="row">
+        <ColorInput label={copy.visitedCountryFillColor} value={settings.countryFillColor} disabled={!settings.countryFill} onChange={(countryFillColor) => setSettings({ countryFillColor })} />
       </Field>
     </Section>
   );

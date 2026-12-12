@@ -1,15 +1,11 @@
 import { Suspense, lazy, useEffect, useRef, useState, type ComponentType, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { useMessages } from '../../i18n';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { useEditor, type Tab } from '../store';
+import { editorMessages } from './messages';
 import { RoutePanel } from './RoutePanel';
 
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'route', label: '경로' },
-  { id: 'style', label: '스타일' },
-  { id: 'timing', label: '타이밍' },
-  { id: 'titles', label: '자막' },
-  { id: 'export', label: '내보내기' },
-];
+const TABS: readonly Tab[] = ['route', 'style', 'timing', 'titles', 'export'];
 
 // The other panels load on demand so their dependencies (encoder, style catalogue) stay out of the first editor paint.
 const panelLoaders = {
@@ -51,13 +47,17 @@ interface SheetDrag {
   speed: number;
 }
 
-const panelFailure = (
-  <p className="sidebar__failure" role="alert">
-    이 메뉴를 불러오지 못했어요. 다른 탭은 그대로 쓸 수 있어요.
-  </p>
-);
+function PanelFailure() {
+  const t = useMessages(editorMessages);
+  return (
+    <p className="sidebar__failure" role="alert">
+      {t.panelFailed}
+    </p>
+  );
+}
 
 export function Sidebar() {
+  const t = useMessages(editorMessages);
   const tab = useEditor((state) => state.tab);
   const Panel = PANELS[tab];
   const [sheet, setSheet] = useState<Sheet>('half');
@@ -81,9 +81,9 @@ export function Sidebar() {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
     if (step === 0) return;
     event.preventDefault();
-    const next = TABS[(TABS.findIndex((candidate) => candidate.id === tab) + step + TABS.length) % TABS.length];
-    useEditor.getState().setTab(next.id);
-    event.currentTarget.querySelector<HTMLElement>(`#editor-tab-${next.id}`)?.focus();
+    const next = TABS[(TABS.indexOf(tab) + step + TABS.length) % TABS.length];
+    useEditor.getState().setTab(next);
+    event.currentTarget.querySelector<HTMLElement>(`#editor-tab-${next}`)?.focus();
   };
 
   const onHeadPointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -155,13 +155,13 @@ export function Sidebar() {
         <button
           type="button"
           className="sidebar__grip"
-          aria-label={sheet === 'collapsed' ? '편집 메뉴 펼치기' : '편집 메뉴 접기'}
+          aria-label={sheet === 'collapsed' ? t.showEditMenu : t.hideEditMenu}
           aria-expanded={sheet !== 'collapsed'}
           aria-controls="editor-tabpanel"
           onClick={() => setSheet(sheet === 'collapsed' ? 'half' : 'collapsed')}
         />
-        <div className="sidebar__tabs" role="tablist" aria-label="편집 메뉴" onKeyDown={onTabKeyDown}>
-          {TABS.map(({ id, label }) => (
+        <div className="sidebar__tabs" role="tablist" aria-label={t.editMenu} onKeyDown={onTabKeyDown}>
+          {TABS.map((id) => (
             <button
               key={id}
               type="button"
@@ -176,13 +176,13 @@ export function Sidebar() {
                 if (sheet === 'collapsed') setSheet('half');
               }}
             >
-              {label}
+              {t.tabs[id]}
             </button>
           ))}
         </div>
       </div>
       <div className="sidebar__body" role="tabpanel" id="editor-tabpanel" aria-labelledby={`editor-tab-${tab}`}>
-        <ErrorBoundary key={tab} fallback={panelFailure}>
+        <ErrorBoundary key={tab} fallback={<PanelFailure />}>
           <Suspense fallback={null}>
             <Panel />
           </Suspense>
