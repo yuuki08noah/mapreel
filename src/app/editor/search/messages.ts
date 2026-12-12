@@ -8,6 +8,7 @@ export type PlaceKind =
   | 'region'
   | 'country'
   | 'airport'
+  | 'port'
   | 'station'
   | 'island'
   | 'mountain'
@@ -48,6 +49,7 @@ const en = {
     region: 'Region',
     country: 'Country',
     airport: 'Airport',
+    port: 'Port',
     station: 'Station',
     island: 'Island',
     mountain: 'Mountain',
@@ -99,6 +101,7 @@ export const searchMessages = defineMessages<typeof en>({
       region: '지역',
       country: '나라',
       airport: '공항',
+      port: '항구',
       station: '역',
       island: '섬',
       mountain: '산',

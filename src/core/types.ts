@@ -13,6 +13,8 @@ export interface Stop {
   id: string;
   name: string;
   lngLat: LngLat;
+  /** Set when the place is an airport or a passenger port; drives the automatic travel mode. */
+  hub?: 'airport' | 'port';
   /** ISO 3166-1 alpha-2, upper case, when known (used for flags and country fill). */
   countryCode?: string;
   countryName?: string;
@@ -46,6 +48,8 @@ export interface Leg {
   camera: 'auto' | 'follow' | 'overview';
   /** Geometry was drawn by hand; routing must never replace it. */
   drawn?: boolean;
+  /** Mode was picked automatically (not by the user), so it may be swapped when that mode cannot route. */
+  modeAuto?: boolean;
   /** User-placed via points the route must pass through, in travel order (not including the two stops). */
   via?: LngLat[];
   /** Geometry is a straight-line stand-in because routing found no path; the editor offers a retry. */

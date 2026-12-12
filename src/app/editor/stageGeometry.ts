@@ -79,6 +79,60 @@ export function pathBetween(map: MapProjector, from: LngLat, to: LngLat, centerL
   }
 }
 
+/** Squared distance from (x, y) to the segment between (fromX, fromY) and (toX, toY). */
+export function segmentDistanceSquared(x: number, y: number, fromX: number, fromY: number, toX: number, toY: number): number {
+  const deltaX = toX - fromX;
+  const deltaY = toY - fromY;
+  const lengthSquared = deltaX * deltaX + deltaY * deltaY;
+  const along = lengthSquared > 0 ? Math.min(1, Math.max(0, ((x - fromX) * deltaX + (y - fromY) * deltaY) / lengthSquared)) : 0;
+  return (x - fromX - along * deltaX) ** 2 + (y - fromY - along * deltaY) ** 2;
+}
+
+/** Index of the path that passes nearest a container position, if one passes within `tolerance` pixels; -1 otherwise. */
+export function pathNear(map: MapProjector, paths: readonly (readonly LngLat[])[], x: number, y: number, tolerance: number, centerLongitude: number): number {
+  let nearest = -1;
+  let nearestDistance = tolerance * tolerance;
+  for (let pathIndex = 0; pathIndex < paths.length; pathIndex++) {
+    let previous: [number, number] | null = null;
+    for (const coordinate of paths[pathIndex]) {
+      const point = containerPoint(map, coordinate, centerLongitude);
+      if (previous) {
+        const distance = segmentDistanceSquared(x, y, previous[0], previous[1], point[0], point[1]);
+        if (distance <= nearestDistance) {
+          nearestDistance = distance;
+          nearest = pathIndex;
+        }
+      }
+      previous = point;
+    }
+  }
+  return nearest;
+}
+
+/** Index in `path` of the point nearest each of `points`, each searched from the one before it on: where a route
+ *  through via points meets each of them, in travel order. */
+export function nearestIndicesInOrder(path: readonly LngLat[], points: readonly LngLat[]): number[] {
+  const indices: number[] = [];
+  let start = 0;
+  for (const point of points) {
+    const shrink = Math.cos((point[1] * Math.PI) / 180);
+    let nearest = start;
+    let nearestDistance = Infinity;
+    for (let index = start; index < path.length; index++) {
+      const deltaX = normalizeLongitude(path[index][0] - point[0]) * shrink;
+      const deltaY = path[index][1] - point[1];
+      const distance = deltaX * deltaX + deltaY * deltaY;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = index;
+      }
+    }
+    indices.push(nearest);
+    start = nearest;
+  }
+  return indices;
+}
+
 /** Douglas-Peucker on a flat [x0, y0, x1, y1, ...] stroke: drops the samples that stray less than `tolerance` from the
  *  line through the ones that stay, which is what takes the hand tremor out of a freehand line. */
 export function simplifyStroke(stroke: number[], tolerance: number): number[] {

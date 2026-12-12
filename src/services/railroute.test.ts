@@ -56,6 +56,17 @@ function railBetween(from: LngLat, to: LngLat, detour = 1): Response {
   return brouterResponse([start, [(start[0] + end[0]) / 2, (start[1] + end[1]) / 2], end], detour * distanceMeters(from, to));
 }
 
+/** `point` moved by kilometres east and north (flat approximation, fine at these scales). */
+const moved = (point: LngLat, eastKm: number, northKm: number): LngLat =>
+  [point[0] + eastKm / (111.195 * Math.cos(point[1] * Math.PI / 180)), point[1] + northKm / 111.195];
+
+/** A route bowing sideways so that its drawn path is about `ratio` times the straight line. */
+function bowedRail(from: LngLat, to: LngLat, ratio: number): Response {
+  const halfKm = distanceMeters(from, to) / 2000;
+  const apex = moved([(from[0] + to[0]) / 2, (from[1] + to[1]) / 2], Math.sqrt((ratio * halfKm) ** 2 - halfKm ** 2), 0);
+  return brouterResponse([snapToStation(from), apex, snapToStation(to)]);
+}
+
 const stalled = (signal?: AbortSignal | null): Promise<Response> =>
   new Promise<Response>((_resolve, reject) => {
     signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -246,10 +257,10 @@ describe('routeRail', () => {
   });
 
   it('cuts out a stretch travelled out and back where a waypoint snapped onto a branch line', async () => {
-    const junction: LngLat = [5.0, 49.5];
-    const branch: LngLat = [5.1, 49.6];
-    const branchEnd: LngLat = [5.2, 49.7];
-    const beyond: LngLat = [6.0, 50.0];
+    const junction: LngLat = [5.5, 50.0];
+    const branch: LngLat = [5.6, 50.1];
+    const branchEnd: LngLat = [5.7, 50.15];
+    const beyond: LngLat = [6.5, 50.5];
     serve((from, to) => {
       if (near(from, paris)) return brouterResponse([snapToStation(from), junction, branch, branchEnd]);
       if (near(from, parisBerlinWaypoints[1])) return brouterResponse([branchEnd, branch, junction, beyond, snapToStation(to)]);
@@ -300,6 +311,57 @@ describe('routeRail', () => {
   it('returns null when any chunk finds no track', async () => {
     serve((from, to) => (near(to, berlin) ? noTrack() : railBetween(from, to)));
     expect(await routeRail(paris, berlin)).toBeNull();
+  });
+
+  it('rejects a stop on an island without railway that BRouter snapped onto a tourist line far away', async () => {
+    const jejuPort: LngLat = [126.5432, 33.518];
+    const jejuAirport: LngLat = [126.4929, 33.5104];
+    serve(() => brouterResponse([[126.6967, 33.4511], [126.75, 33.42], [126.7004, 33.4467]], 61_000));
+    expect(await routeRail(jejuPort, jejuAirport)).toBeNull();
+  });
+
+  it.each([
+    ['6 km from the track on an 8 km trip', moved(seoul, 0, 8), 6, 0, false],
+    ['4 km from the track on an 8 km trip', moved(seoul, 0, 8), 0, 4, true],
+    ['90 km from the track on the 329 km Seoul→Busan', busan, 0, 90, false],
+    ['70 km from the track on the 329 km Seoul→Busan', busan, 70, 0, true],
+  ] as const)('limits how far a stop may be from its track: %s', async (_label, to, startSnapKm, endSnapKm, accepted) => {
+    serve((from, end) => brouterResponse([moved(from, startSnapKm, 0), moved(end, endSnapKm, 0)], 1.2 * distanceMeters(from, end)));
+    expect(await routeRail(seoul, to) !== null).toBe(accepted);
+  });
+
+  it.each([
+    ['3.2× an 8 km trip', moved(seoul, 0, 8), 3.2, false],
+    ['2.8× an 8 km trip', moved(seoul, 0, 8), 2.8, true],
+    ['2.2× the 329 km Seoul→Busan', busan, 2.2, false],
+    ['1.9× the 329 km Seoul→Busan', busan, 1.9, true],
+  ] as const)('limits how roundabout the track may be: %s', async (_label, to, detour, accepted) => {
+    serve((from, end) => railBetween(from, end, detour));
+    expect(await routeRail(seoul, to) !== null).toBe(accepted);
+  });
+
+  it('holds every chunk of a long trip to the same limits', async () => {
+    // The last chunk runs 2.2× its straight line, although the trip as a whole would stay under 2×.
+    serve((from, to) => railBetween(from, to, near(to, berlin) ? 2.2 : 1));
+    expect(await routeRail(paris, berlin)).toBeNull();
+  });
+
+  it('shifts an interior waypoint that snapped implausibly far and gives up when every try does', async () => {
+    serve((from, to) => (distanceMeters(to, parisBerlinWaypoints[1]) < 31_000
+      ? brouterResponse([snapToStation(from), moved(to, 0, -100)], distanceMeters(from, to))
+      : railBetween(from, to)));
+    expect(await routeRail(paris, berlin)).toBeNull();
+    expect(requestedChunks().filter(([, to]) => Math.abs(distanceMeters(to, parisBerlinWaypoints[1]) - 30_000) < 100)).toHaveLength(2);
+  });
+
+  it('holds the joined trip to its own limit when its halves pass theirs', async () => {
+    // A 190 km trip cut in halves: 2.5× is fine for each 95 km half but not for the trip.
+    const south = moved(seoul, 0, -190);
+    serve((from, to) => (routeCalls().length === 1
+      ? new Response('operation killed by thread-priority-watchdog after 2 seconds\n', { status: 400 })
+      : bowedRail(from, to, 2.5)));
+    expect(await routeRail(seoul, south)).toBeNull();
+    expect(requestedChunks().some(([from, to]) => near(from, seoul) && distanceMeters(to, south) < 96_000)).toBe(true);
   });
 
   it('never runs more than two BRouter requests at once, and a long trip uses both', async () => {

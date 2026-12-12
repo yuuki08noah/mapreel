@@ -164,7 +164,12 @@ function projectedFit(bounds: Bounds, viewport: Viewport): ProjectedView {
   };
 }
 
-const HOLD_ZOOM_OFFSET = -1;
+const MAX_AUTOMATIC_ZOOM = 15;
+
+/** Short hops are framed closer and long ones wider: +0.6 zoom for a 3 km hop, about +0.35 at 30 km, -0.5 past 2,000 km. */
+function distanceZoomOffset(meters: number): number {
+  return clamp(0.35 - 0.45 * Math.log10(Math.max(meters / 1000, 1) / 30), -0.6, 0.6);
+}
 
 function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bounds: Bounds, viewport: Viewport, motion: MotionPlan | null = null): CameraPlan {
   const holds = stops.map((stop, index): ProjectedView => {
@@ -174,7 +179,7 @@ function createCameraPlan(film: Film, stops: LngLat[], paths: PreparedPath[], bo
     }
     const projectedDiameter = nearestDistance / (EARTH_CIRCUMFERENCE * Math.cos(stop[1] * Math.PI / 180));
     const automaticZoom = Number.isFinite(nearestDistance) && nearestDistance > 0
-      ? clamp(Math.log2(Math.min(viewport.width, viewport.height) * 0.8 / (512 * projectedDiameter)) + HOLD_ZOOM_OFFSET, 2, 12)
+      ? clamp(Math.log2(Math.min(viewport.width, viewport.height) * 0.8 / (512 * projectedDiameter)) + distanceZoomOffset(nearestDistance), 2, MAX_AUTOMATIC_ZOOM)
       : 7;
     return { x: mercatorX(stop[0]), y: mercatorY(stop[1]), zoom: film.stops[index]!.zoom ?? automaticZoom };
   });
@@ -241,7 +246,7 @@ function createChainCameras(film: Film, holds: ProjectedView[], legOverviews: Pr
         const leg = film.legs[legIndex]!;
         const holdZoom = Math.min(holds[legIndex]!.zoom, holds[legIndex + 1]!.zoom);
         zoomTimes[index + 1] = (move.start + move.end) / 2;
-        zoomValues[index + 1] = leg.zoom ?? (leg.camera === 'follow' ? clamp(holdZoom, 2, 12) : Math.min(holdZoom, legOverviews[legIndex]!.zoom - 1));
+        zoomValues[index + 1] = leg.zoom ?? (leg.camera === 'follow' ? clamp(holdZoom, 2, MAX_AUTOMATIC_ZOOM) : Math.min(holdZoom, legOverviews[legIndex]!.zoom - 0.2));
         if (index > 0) {
           const previous = holds[legIndex - 1]!;
           const next = holds[legIndex + 1]!;
@@ -304,7 +309,7 @@ function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
   }
   paths.forEach((path, index) => {
     const leg = film.legs[index]!;
-    travelled[index] = travelDistanceMeters(leg.mode, film.stops[index]!.lngLat, film.stops[index + 1]!.lngLat, leg.geometry);
+    travelled[index] = travelDistanceMeters(leg.mode, film.stops[index]!.lngLat, film.stops[index + 1]!.lngLat, leg.geometry, leg.via);
     prefixDistances[index + 1] = prefixDistances[index]! + travelled[index]!;
     west = Math.min(west, path.bounds[0][0]);
     east = Math.max(east, path.bounds[1][0]);
@@ -376,7 +381,8 @@ export function buildTimeline(film: Film, viewport: Viewport): Timeline {
   };
   append('intro', film.settings.intro && film.settings.title.trim() ? 1.8 : 1.0);
   film.stops.forEach((stop, index) => {
-    append('hold', stop.pause ?? Math.min(2.5, stop.photoIds.length * 0.6), index);
+    const arrivalPause = index === film.stops.length - 1 ? 1.2 : 0;
+    append('hold', stop.pause ?? arrivalPause + Math.min(2.5, stop.photoIds.length * 0.6), index);
     if (index < film.legs.length) {
       const leg = film.legs[index]!;
       // Timed by the distance between its stops, so a route arriving mid-playback leaves every segment where it was. A drawn path is its own choice.
@@ -462,7 +468,7 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     } else if (leg.camera === 'follow') {
       view.x = vehicleX;
       view.y = vehicleY;
-      const followZoom = leg.zoom ?? clamp(Math.min(start.zoom, end.zoom), 2, 12);
+      const followZoom = leg.zoom ?? clamp(Math.min(start.zoom, end.zoom), 2, MAX_AUTOMATIC_ZOOM);
       const entering = ease(clamp(progress / 0.2, 0, 1));
       const leaving = ease(clamp((progress - 0.8) / 0.2, 0, 1));
       view.zoom = mix(mix(start.zoom, followZoom, entering), end.zoom, leaving);

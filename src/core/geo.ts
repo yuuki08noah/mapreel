@@ -59,8 +59,18 @@ export function pathLengthMeters(path: readonly LngLat[]): number {
 
 /** How far a leg takes the traveller. A flight counts the great-circle distance between its stops, not the arc drawn on the map;
  *  anything else counts its path, or the distance between its stops until it has one. */
-export function travelDistanceMeters(mode: TravelMode, from: LngLat, to: LngLat, geometry: readonly LngLat[]): number {
-  return mode === 'flight' || geometry.length < 2 ? distanceMeters(from, to) : pathLengthMeters(geometry);
+export function travelDistanceMeters(mode: TravelMode, from: LngLat, to: LngLat, geometry: readonly LngLat[], via?: readonly LngLat[]): number {
+  if (mode === 'flight' || geometry.length < 2) {
+    if (!via || via.length === 0) return distanceMeters(from, to);
+    let total = 0;
+    let previous = from;
+    for (const point of [...via, to]) {
+      total += distanceMeters(previous, point);
+      previous = point;
+    }
+    return total;
+  }
+  return pathLengthMeters(geometry);
 }
 
 export function fitBounds(bounds: Bounds, viewport: Viewport, padding: number): { center: LngLat; zoom: number } {

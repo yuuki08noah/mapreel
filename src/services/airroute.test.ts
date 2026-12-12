@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LngLat } from '../core/types';
-import { distanceMeters } from '../core/geo';
-import { flightPath } from './airroute';
+import { distanceMeters, mercatorY } from '../core/geo';
+import { flightPath, flightPathThrough } from './airroute';
 import { AVOIDED_AIRSPACE } from './avoidedAirspace';
 import { flightArcPath, wrapLongitude } from './geometry';
 
@@ -26,6 +26,8 @@ const DELHI: LngLat = [77.1025, 28.7041];
 const WARSAW: LngLat = [21.0122, 52.2297];
 const LONDON: LngLat = [-0.1276, 51.5072];
 const NEW_YORK: LngLat = [-74.006, 40.7128];
+const TORONTO: LngLat = [-79.3832, 43.6532];
+const HELSINKI: LngLat = [24.9384, 60.1699];
 
 interface Sample {
   point: LngLat;
@@ -45,9 +47,33 @@ function ringContains(ring: readonly number[], longitude: number, latitude: numb
   return inside;
 }
 
+const AIRSPACE_RINGS = AVOIDED_AIRSPACE.flatMap(({ name, rings }) => rings.map((ring) => {
+  const longitudes = ring.filter((_, index) => index % 2 === 0);
+  const latitudes = ring.filter((_, index) => index % 2 === 1);
+  return { name, ring, west: Math.min(...longitudes), east: Math.max(...longitudes), south: Math.min(...latitudes), north: Math.max(...latitudes) };
+}));
+
 function airspaceAt([longitude, latitude]: LngLat): string | null {
   const wrapped = wrapLongitude(longitude);
-  return AVOIDED_AIRSPACE.find((airspace) => airspace.rings.some((ring) => ringContains(ring, wrapped, latitude)))?.name ?? null;
+  for (const { name, ring, west, east, south, north } of AIRSPACE_RINGS) {
+    if (latitude < south || latitude > north) continue;
+    // Russia's rings run on past 180° to take in Chukotka.
+    for (const x of [wrapped, wrapped + 360]) if (x >= west && x <= east && ringContains(ring, x, latitude)) return name;
+  }
+  return null;
+}
+
+/** Latitudes at which the path crosses the meridian `longitude`. */
+function latitudesAt(path: LngLat[], longitude: number): number[] {
+  const latitudes: number[] = [];
+  for (let index = 1; index < path.length; index++) {
+    const [startLongitude, startLatitude] = path[index - 1];
+    const [endLongitude, endLatitude] = path[index];
+    const meridian = longitude + 360 * Math.round((startLongitude - longitude) / 360);
+    if (startLongitude === endLongitude || (startLongitude - meridian) * (endLongitude - meridian) > 0) continue;
+    latitudes.push(startLatitude + ((endLatitude - startLatitude) * (meridian - startLongitude)) / (endLongitude - startLongitude));
+  }
+  return latitudes;
 }
 
 /** The path sampled at most 5 km apart, straight between its points. */
@@ -83,7 +109,8 @@ function expectExactEndpoints(path: LngLat[], from: LngLat, to: LngLat): void {
   const last = path[path.length - 1];
   expect(last[1]).toBe(to[1]);
   expect(wrapLongitude(last[0])).toBeCloseTo(to[0], 9);
-  for (let index = 1; index < path.length; index++) expect(Math.abs(path[index][0] - path[index - 1][0])).toBeLessThan(5);
+  // Continuous longitudes: no jump of a whole turn anywhere (a polar route does sweep fast through longitude).
+  for (let index = 1; index < path.length; index++) expect(Math.abs(path[index][0] - path[index - 1][0])).toBeLessThan(90);
 }
 
 describe('flightPath', () => {
@@ -106,7 +133,8 @@ describe('flightPath', () => {
     for (const [start, end] of [[from, to], [to, from]]) {
       const path = flightPath(start, end);
       expectExactEndpoints(path, start, end);
-      expect(samplePath(path).filter((sample) => sample.airspace !== null)).toEqual([]);
+      expect(samplePath(path).filter((sample) => sample.airspace === 'North Korea')).toEqual([]);
+      expect(airspaceCrossed(path)).toEqual([]);
     }
   });
 
@@ -128,10 +156,14 @@ describe('flightPath', () => {
 
   it.each([
     ['Paris', 'Dubai', PARIS, DUBAI],
-    ['Istanbul', 'Moscow', ISTANBUL, MOSCOW],
     ['Frankfurt', 'Delhi', FRANKFURT, DELHI],
     ['Warsaw', 'Dubai', WARSAW, DUBAI],
     ['Seoul', 'London', SEOUL, LONDON],
+    ['Seoul', 'Paris', SEOUL, PARIS],
+    ['Seoul', 'Frankfurt', SEOUL, FRANKFURT],
+    ['Seoul', 'New York', SEOUL, NEW_YORK],
+    ['Seoul', 'Toronto', SEOUL, TORONTO],
+    ['Tokyo', 'Helsinki', TOKYO, HELSINKI],
   ])('flies %s to %s round every avoided airspace', (_from, _to, from, to) => {
     for (const [start, end] of [[from, to], [to, from]]) {
       const path = flightPath(start, end);
@@ -140,8 +172,39 @@ describe('flightPath', () => {
     }
   });
 
+  it('flies from Seoul to western Europe south of Russia, over Central Asia and the Caucasus', () => {
+    for (const to of [LONDON, PARIS, FRANKFURT]) {
+      for (const path of [flightPath(SEOUL, to), flightPath(to, SEOUL)]) {
+        const atCaucasus = latitudesAt(path, 45);
+        expect(atCaucasus.length).toBeGreaterThan(0);
+        for (const latitude of atCaucasus) expect(latitude).toBeGreaterThan(38.5);
+        for (const latitude of atCaucasus) expect(latitude).toBeLessThan(44);
+        for (const latitude of latitudesAt(path, 60)) expect(latitude).toBeLessThan(50);
+      }
+    }
+  });
+
+  it('flies from Seoul to North America over the Pacific, south of Kamchatka and Chukotka', () => {
+    for (const to of [NEW_YORK, TORONTO]) {
+      for (const path of [flightPath(SEOUL, to), flightPath(to, SEOUL)]) {
+        const atAntimeridian = latitudesAt(path, 180);
+        expect(atAntimeridian.length).toBe(1);
+        expect(atAntimeridian[0]).toBeGreaterThan(48);
+        expect(atAntimeridian[0]).toBeLessThan(63);
+      }
+    }
+  });
+
+  it('lets a flight to Russia enter it once, past everything else', () => {
+    for (const [from, to] of [[SEOUL, MOSCOW], [MOSCOW, SEOUL], [SEOUL, VLADIVOSTOK], [ISTANBUL, MOSCOW], [MOSCOW, ISTANBUL]]) {
+      const path = flightPath(from, to);
+      expectExactEndpoints(path, from, to);
+      expect(airspaceCrossed(path)).toEqual([]);
+    }
+  });
+
   it('never crosses avoided airspace between any two cities outside it', () => {
-    const cities = [SEOUL, BUSAN, BEIJING, SHENYANG, VLADIVOSTOK, TOKYO, ISTANBUL, MOSCOW, PARIS, WARSAW, DUBAI, DELHI];
+    const cities = [SEOUL, BUSAN, BEIJING, SHENYANG, TOKYO, ISTANBUL, PARIS, WARSAW, DUBAI, DELHI, LONDON, HELSINKI];
     const crossings: string[] = [];
     for (const from of cities) {
       for (const to of cities) {
@@ -186,7 +249,10 @@ describe('flightPath', () => {
 
   it('routes typical flights well under a millisecond and detours within a few', () => {
     const typical: Array<[LngLat, LngLat]> = [[SEOUL, TOKYO], [JEJU, SEOUL], [TOKYO, LOS_ANGELES], [LONDON, NEW_YORK], [PARIS, LONDON], [BUSAN, TOKYO]];
-    const detours: Array<[LngLat, LngLat]> = [[INCHEON, VLADIVOSTOK], [SEOUL, SHENYANG], [ISTANBUL, MOSCOW], [WARSAW, DUBAI], [FRANKFURT, DELHI], [DANDONG, SEOUL]];
+    const detours: Array<[LngLat, LngLat]> = [
+      [INCHEON, VLADIVOSTOK], [SEOUL, SHENYANG], [ISTANBUL, MOSCOW], [WARSAW, DUBAI], [FRANKFURT, DELHI], [DANDONG, SEOUL],
+      [SEOUL, LONDON], [SEOUL, NEW_YORK], [TOKYO, HELSINKI],
+    ];
     const time = (legs: Array<[LngLat, LngLat]>, rounds: number): { average: number; worst: number } => {
       let total = 0;
       let worst = 0;
@@ -206,5 +272,49 @@ describe('flightPath', () => {
     const detourTiming = time(detours, 10);
     expect(detourTiming.average).toBeLessThan(5);
     expect(detourTiming.worst).toBeLessThan(50);
+  });
+});
+
+/** How far the course turns at each interior point, in degrees, as seen on the Mercator map. */
+function turnsAlong(path: LngLat[]): number[] {
+  const course = (from: LngLat, to: LngLat): number => Math.atan2(mercatorY(from[1]) - mercatorY(to[1]), (to[0] - from[0]) / 360);
+  const turns: number[] = [];
+  for (let index = 1; index + 1 < path.length; index++) {
+    const turn = Math.abs(course(path[index], path[index + 1]) - course(path[index - 1], path[index]));
+    turns.push((Math.min(turn, 2 * Math.PI - turn) * 180) / Math.PI);
+  }
+  return turns;
+}
+
+describe('flightPathThrough', () => {
+  it('curves through every via point in order, densified, with both endpoints exact', () => {
+    const via: LngLat[] = [[131, 40], [135, 33]];
+    const path = flightPathThrough([SEOUL, ...via, TOKYO]);
+    expect(path[0]).toEqual(SEOUL);
+    expect(path[path.length - 1]).toEqual(TOKYO);
+    const viaIndices = via.map((point) => path.findIndex((vertex) => distanceMeters(vertex, point) < 1));
+    expect(viaIndices[0]).toBeGreaterThan(0);
+    expect(viaIndices[1]).toBeGreaterThan(viaIndices[0]);
+    expect(path.length).toBeGreaterThan(96);
+  });
+
+  it('rounds the turn at a via point off instead of making a corner', () => {
+    const via: LngLat = [131, 40];
+    const [corner] = turnsAlong([SEOUL, via, TOKYO]);
+    expect(Math.max(...turnsAlong(flightPathThrough([SEOUL, via, TOKYO])))).toBeLessThan(corner / 4);
+  });
+
+  it('goes through avoided airspace where the user put a via point', () => {
+    const path = flightPathThrough([SEOUL, PYONGYANG, TOKYO]);
+    expectExactEndpoints(path, SEOUL, TOKYO);
+    expect(airspaceCrossed(path)).not.toEqual([]);
+  });
+
+  it('stays continuous across the antimeridian', () => {
+    const honolulu: LngLat = [-157.8583, 21.3069];
+    const path = flightPathThrough([TOKYO, honolulu, LOS_ANGELES]);
+    expectExactEndpoints(path, TOKYO, LOS_ANGELES);
+    expect(path[path.length - 1][0]).toBeCloseTo(LOS_ANGELES[0] + 360, 9);
+    expect(path.some((vertex) => Math.abs(vertex[0] - (honolulu[0] + 360)) < 1e-9 && Math.abs(vertex[1] - honolulu[1]) < 1e-9)).toBe(true);
   });
 });

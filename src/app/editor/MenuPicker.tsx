@@ -14,6 +14,10 @@ interface MenuPickerProps<T extends string> {
   label: string;
   /** Short caption shown before the value when the value alone would be ambiguous. */
   prefix?: string;
+  /** Short tag after the value, such as "Auto"; also read out with the value. */
+  hint?: string;
+  /** Only the value's icon shows; its name stays in the accessible label and the list. */
+  compact?: boolean;
 }
 
 const GAP = 4;
@@ -23,7 +27,7 @@ const GRID_COLUMNS = 3;
 const GRID_MIN_OPTIONS = 6;
 
 /** Compact listbox on the Popover API: top layer (never clipped by the scrolling sidebar), light dismiss and Escape for free. */
-export function MenuPicker<T extends string>({ value, options, onChange, label, prefix }: MenuPickerProps<T>) {
+export function MenuPicker<T extends string>({ value, options, onChange, label, prefix, hint, compact = false }: MenuPickerProps<T>) {
   const popoverId = useId();
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -80,13 +84,14 @@ export function MenuPicker<T extends string>({ value, options, onChange, label, 
         className="menu-picker"
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={`${label}: ${current.label}`}
+        aria-label={`${label}: ${current.label}${hint ? ` (${hint})` : ''}`}
         title={label}
         popoverTarget={popoverId}
       >
         {current.icon ? <Icon name={current.icon} size={16} /> : null}
         {prefix ? <span className="menu-picker__prefix">{prefix}</span> : null}
-        <span className="menu-picker__value">{current.label}</span>
+        {compact && current.icon ? null : <span className="menu-picker__value">{current.label}</span>}
+        {hint ? <span className="menu-picker__hint">{hint}</span> : null}
         <Icon name="chevron" size={12} />
       </button>
       <div

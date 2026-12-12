@@ -84,7 +84,7 @@ describe('timeline choreography', () => {
     }
     expect(end).toBe(timeline.duration);
     expect(timeline.segments.map((segment) => segment.kind)).toEqual(count === 0 ? ['intro'] : [
-      'intro', ...new Array<string>(Math.max(0, count - 1)).fill('move'), 'outro',
+      'intro', ...new Array<string>(Math.max(0, count - 1)).fill('move'), 'hold', 'outro',
     ]);
     const last = frameAt(film, timeline, viewport, timeline.duration + 10);
     expect(last.t).toBe(timeline.duration);
@@ -142,9 +142,9 @@ describe('timeline choreography', () => {
     expect(durations[1]).toBeLessThan(4.2);
     expect(durations[2]).toBeGreaterThan(durations[1]!);
     expect(durations[2]).toBeLessThan(6);
-    const film = makeFilm([[0, 0]]);
-    film.stops[0]!.photoIds = ['a', 'b', 'c', 'd', 'e'];
-    const hold = buildTimeline(film, viewport).segments[1]!;
+    const film = makeFilm([[0, 0], [1, 0], [2, 0]]);
+    film.stops[1]!.photoIds = ['a', 'b', 'c', 'd', 'e'];
+    const hold = buildTimeline(film, viewport).segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === 1)!;
     expect(hold.end - hold.start).toBeCloseTo(2.5);
   });
 
@@ -246,7 +246,7 @@ describe('pass-through stops', () => {
     const timeline = buildTimeline(film, viewport);
     const boundary = moveSegment(timeline).end;
     expect(moveSegment(timeline, 1).start).toBe(boundary);
-    expect(timeline.segments.some((segment) => segment.kind === 'hold')).toBe(false);
+    expect(timeline.segments.some((segment) => segment.kind === 'hold' && segment.stopIndex === 1)).toBe(false);
     const incomingSpeed = vehicleSpeed(film, timeline, boundary - 0.002);
     const outgoingSpeed = vehicleSpeed(film, timeline, boundary + 0.001);
     expect(incomingSpeed).toBeGreaterThan(1000);
@@ -287,6 +287,47 @@ describe('pass-through stops', () => {
     expect(vehicleSpeed(film, timeline, last.end - 0.002)).toBeLessThan(vehicleSpeed(film, timeline, last.end - 0.3) * 0.01);
     expect(vehicleSpeed(film, timeline, first.end - 0.002)).toBeGreaterThan(1000);
     expect(vehicleSpeed(film, timeline, last.start + 0.001)).toBeGreaterThan(1000);
+  });
+
+  it('settles at the final destination for 1.2 seconds before starting the outro', () => {
+    const film = makeFilm([[0, 0], [20, 0], [20.1, 0]]);
+    const timeline = buildTimeline(film, viewport);
+    const lastMove = moveSegment(timeline, 1);
+    const hold = timeline.segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === 2)!;
+    const outro = timeline.segments[timeline.segments.length - 1]!;
+    expect(hold.start).toBe(lastMove.end);
+    expect(hold.end - hold.start).toBeCloseTo(1.2);
+    expect(outro.start).toBe(hold.end);
+    const arrival = frameAt(film, timeline, viewport, hold.start);
+    const settled = frameAt(film, timeline, viewport, hold.end - 0.0001);
+    expect(arrival.activeStop).toBe(2);
+    expect(arrival.reachedStops).toBe(3);
+    expect(arrival.vehicle).toBeNull();
+    expect(settled.camera).toEqual(arrival.camera);
+    expect(frameAt(film, timeline, viewport, outro.start).camera).toEqual(arrival.camera);
+    expect(frameAt(film, timeline, viewport, outro.start + 0.2).camera.zoom).toBeLessThan(arrival.camera.zoom);
+    expect(vehicleSpeed(film, timeline, lastMove.end - 0.002)).toBeLessThan(vehicleSpeed(film, timeline, lastMove.end - 0.3) * 0.01);
+    assertContinuous(film);
+  });
+
+  it('adds the final photo hold to the arrival pause but lets an explicit pause override both', () => {
+    const film = makeFilm([[0, 0], [1, 0]]);
+    const last = film.stops[1]!;
+    last.photoIds = ['first', 'second'];
+    let timeline = buildTimeline(film, viewport);
+    let hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
+    expect(hold.end - hold.start).toBeCloseTo(2.4);
+    last.photoIds = ['first', 'second', 'third', 'fourth', 'fifth'];
+    timeline = buildTimeline(film, viewport);
+    hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
+    expect(hold.end - hold.start).toBeCloseTo(3.7);
+    last.pause = 0.4;
+    timeline = buildTimeline(film, viewport);
+    hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
+    expect(hold.end - hold.start).toBeCloseTo(0.4);
+    last.pause = 0;
+    timeline = buildTimeline(film, viewport);
+    expect(timeline.segments.some((segment) => segment.kind === 'hold')).toBe(false);
   });
 
   it('still holds for photos and explicit pauses, with easing around each real hold', () => {
@@ -345,7 +386,7 @@ describe('camera framing', () => {
       }
       const arrival = frameAt(film, timeline, viewport, move.end);
       expect(arrival.reachedStops).toBe(index + 2);
-      expect(arrival.activeStop).toBeNull();
+      expect(arrival.activeStop).toBe(index === film.legs.length - 1 ? index + 1 : null);
       expect(longitude).toBeCloseTo(expectedEnds[index]!, 8);
       expect(unwrapLongitude(arrival.camera.center[0], expectedEnds[index]!)).toBeCloseTo(expectedEnds[index]!, 8);
     });
@@ -454,7 +495,7 @@ describe('camera framing', () => {
 });
 
 describe('wider framing', () => {
-  it('gives arrival views twice the original map span, without adding a follow zoom boost', () => {
+  it('frames a 110 km arrival so the previous stop stays just inside the frame, without a follow zoom boost', () => {
     const film = makeFilm([[0, 0], [1, 0]]);
     film.stops[0]!.pause = 0.5;
     film.legs[0]!.camera = 'follow';
@@ -462,10 +503,10 @@ describe('wider framing', () => {
     const hold = timeline.segments.find((segment) => segment.kind === 'hold')!;
     const arrival = frameAt(film, timeline, viewport, hold.start);
     const offset = screenOffset(arrival, film.stops[1]!.lngLat, viewport);
-    expect(Math.abs(offset[0])).toBeGreaterThan(0.2);
-    expect(Math.abs(offset[0])).toBeLessThan(0.25);
+    expect(Math.abs(offset[0])).toBeGreaterThan(0.3);
+    expect(Math.abs(offset[0])).toBeLessThan(0.5);
     expect(arrival.camera.zoom).toBeGreaterThanOrEqual(2);
-    expect(arrival.camera.zoom).toBeLessThanOrEqual(12);
+    expect(arrival.camera.zoom).toBeLessThanOrEqual(15);
     const move = moveSegment(timeline);
     const following = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
     expect(following.camera.zoom).toBeLessThanOrEqual(arrival.camera.zoom);
@@ -481,6 +522,16 @@ describe('wider framing', () => {
       expect(Math.abs(offset[0])).toBeLessThan(0.4);
       expect(Math.abs(offset[1])).toBeLessThan(0.4);
     }
+  });
+
+  it('frames a short city hop closer than the old zoom cap', () => {
+    const film = makeFilm([[126.978, 37.566], [127.005, 37.57]]);
+    const timeline = buildTimeline(film, viewport);
+    const arrival = frameAt(film, timeline, viewport, timeline.segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === 1)!.start);
+    expect(arrival.camera.zoom).toBeGreaterThan(12);
+    const move = moveSegment(timeline);
+    const cruise = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+    for (const stop of film.stops) expect(Math.abs(screenOffset(cruise, stop.lngLat, viewport)[0])).toBeLessThan(0.5);
   });
 });
 

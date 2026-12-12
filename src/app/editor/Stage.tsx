@@ -14,6 +14,8 @@ import { editorSession, useEditor } from '../store';
 import { Button } from '../ui';
 import { DrawBar, DrawingLayer, useLegDrawing } from './drawing';
 import { editorMessages } from './messages';
+import { RouteEditing } from './routeEditing';
+import { centerLongitude, containerPoint, pathNear } from './stageGeometry';
 import { StopHandles } from './StopHandles';
 import { Transport, type TransportHandle } from './Transport';
 
@@ -31,6 +33,8 @@ const DRAWING_MARGIN_SHARE = 0.2;
 const DRAWING_MAX_ZOOM = 15;
 /** Screen pixels at the bottom of the frame that the drawing hint covers; the leg is framed above them. */
 const DRAWING_HINT_BAND = 48;
+/** A tap this close to a leg's line, in screen pixels, opens that leg's route for editing instead of adding a stop. */
+const LEG_TAP_PIXELS = 14;
 
 interface Size {
   width: number;
@@ -54,6 +58,7 @@ interface AppliedState {
   legs: Leg[] | null;
   previewing: boolean | null;
   drawingIndex: number | null;
+  routeEditLegId: string | null;
 }
 
 interface LiveState {
@@ -63,6 +68,9 @@ interface LiveState {
   scene: MapScene | null;
   fit: Fit;
   drawingIndex: number;
+  routeEditIndex: number;
+  /** The canonical viewport stretched to the frame's shape: larger than the film's while route editing fills the stage. */
+  frameViewport: Viewport;
   dateRange: DateRange | null;
 }
 
@@ -102,17 +110,32 @@ function sameShape(stops: Stop[] | null, legs: Leg[] | null, nextStops: Stop[], 
   return true;
 }
 
-/** The overview with its camera on one leg: both stops in view with room to draw around them. */
-function legFrame(overview: FrameState, film: Film, legIndex: number, viewport: Viewport, scale: number): FrameState {
-  const from = film.stops[legIndex].lngLat;
-  const to = film.stops[legIndex + 1].lngLat;
-  const toLongitude = unwrapLongitude(to[0], from[0]);
+/** The whole area at the scale the film frame would have in it: route editing shows more of the map around the same ground. */
+function fillArea(area: Size, viewport: Viewport): Fit {
+  return { scale: fitViewport(area, viewport).scale, width: Math.max(1, Math.floor(area.width)), height: Math.max(1, Math.floor(area.height)) };
+}
+
+/** The overview with its camera on part of the route: `points` in view with room to work around them, above a band of
+ *  `hintBand` screen pixels at the bottom of the frame that a hint covers. */
+function focusFrame(overview: FrameState, points: readonly LngLat[], viewport: Viewport, scale: number, hintBand: number): FrameState {
+  const reference = points[0][0];
+  let west = Infinity;
+  let east = -Infinity;
+  let south = Infinity;
+  let north = -Infinity;
+  for (const point of points) {
+    const longitude = unwrapLongitude(point[0], reference);
+    west = Math.min(west, longitude);
+    east = Math.max(east, longitude);
+    south = Math.min(south, point[1]);
+    north = Math.max(north, point[1]);
+  }
   // The hint is laid out in screen pixels, so the smaller the stage is shown, the more of the map it covers.
-  const band = Math.min(DRAWING_HINT_BAND / scale, viewport.height / 3);
+  const band = Math.min(hintBand / scale, viewport.height / 3);
   const fitted = fitBounds(
     [
-      [Math.min(from[0], toLongitude), Math.min(from[1], to[1])],
-      [Math.max(from[0], toLongitude), Math.max(from[1], to[1])],
+      [west, south],
+      [east, north],
     ],
     { width: viewport.width, height: viewport.height - band },
     Math.min(viewport.width, viewport.height) * DRAWING_MARGIN_SHARE,
@@ -122,6 +145,13 @@ function legFrame(overview: FrameState, film: Film, legIndex: number, viewport: 
   return { ...overview, camera: { center: [fitted.center[0], latitudeFromMercator(centerY)], zoom, bearing: 0, pitch: 0 } };
 }
 
+/** Where the camera goes while a leg's route is edited: the route, or its stops and via points while it is being found. */
+function routeFocus(film: Film, legIndex: number): readonly LngLat[] {
+  const leg = film.legs[legIndex];
+  if (leg.status !== 'pending' && leg.geometry.length >= 2) return leg.geometry;
+  return [film.stops[legIndex].lngLat, ...(leg.via ?? []), film.stops[legIndex + 1].lngLat];
+}
+
 export function Stage() {
   const language = useLanguage();
   const t = editorMessages[language];
@@ -129,30 +159,43 @@ export function Stage() {
   const previewing = useEditor((state) => state.previewing);
   const playing = useEditor((state) => state.playing);
   const drawingLegId = useEditor((state) => state.drawingLegId);
+  const routeEditLegId = useEditor((state) => state.routeEditLegId);
   const filmId = film?.id;
   const aspect = film?.settings.aspect ?? '16:9';
   const viewport = useMemo(() => canonicalViewport(aspect), [aspect]);
   const drawingIndex = film && drawingLegId ? film.legs.findIndex((leg) => leg.id === drawingLegId) : -1;
+  const routeEditIndex = film && routeEditLegId && !previewing ? film.legs.findIndex((leg) => leg.id === routeEditLegId) : -1;
+  const editingRoute = routeEditIndex >= 0;
 
   const [area, setArea] = useState<Size | null>(null);
   const [scene, setScene] = useState<MapScene | null>(null);
   const [failure, setFailure] = useState<StageFailure | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [locating, setLocating] = useState(0);
-  const fit = useMemo(() => fitViewport(area, viewport), [area, viewport]);
+  const fit = useMemo(() => (editingRoute && area ? fillArea(area, viewport) : fitViewport(area, viewport)), [area, viewport, editingRoute]);
+  const frameViewport = useMemo(() => ({ width: fit.width / fit.scale, height: fit.height / fit.scale }), [fit]);
   const measured = area !== null;
   /** The map is laid out at the frame's real size, so the stage tools measure positions in frame pixels. */
   const mapSize = useMemo(() => ({ width: fit.width, height: fit.height }), [fit.width, fit.height]);
   const drawing = useLegDrawing(scene, film, drawingIndex, mapSize);
 
-  /** While a leg is drawn, its old route would lie under the new line: the map gets it folded onto its first stop. */
+  /** What the map draws for each leg. While a leg is drawn, its old route would lie under the new line, and while an
+   *  edited route is found the route layer shows where it will go: the map gets either leg folded onto its first stop.
+   *  Any other leg waiting for its route stands in as straight lines through its via points. */
   const sceneLegs = useMemo(() => {
-    if (!film || drawingIndex < 0) return film?.legs ?? null;
-    const origin = film.stops[drawingIndex].lngLat;
-    const legs = film.legs.slice();
-    legs[drawingIndex] = { ...legs[drawingIndex], geometry: [origin, origin] };
-    return legs;
-  }, [film?.stops, film?.legs, drawingIndex]);
+    if (!film) return null;
+    let legs: Leg[] | null = null;
+    for (let index = 0; index < film.legs.length; index++) {
+      const leg = film.legs[index];
+      const from = film.stops[index].lngLat;
+      if (index === drawingIndex || (index === routeEditIndex && leg.status === 'pending')) {
+        (legs ??= film.legs.slice())[index] = { ...leg, geometry: [from, from] };
+      } else if (leg.status === 'pending' && leg.via) {
+        (legs ??= film.legs.slice())[index] = { ...leg, geometry: [from, ...leg.via, film.stops[index + 1].lngLat] };
+      }
+    }
+    return legs ?? film.legs;
+  }, [film?.stops, film?.legs, drawingIndex, routeEditIndex]);
 
   const timeline = useMemo(() => {
     if (!film) return null;
@@ -184,19 +227,25 @@ export function Stage() {
   const clickQueue = useRef<Promise<void>>(Promise.resolve());
   const bitmaps = useRef(new Map<string, ImageBitmap>());
   const overlay = useRef<OverlaySurface>({ context: null, args: null, failed: false });
-  const applied = useRef<AppliedState>({ scene: null, settings: null, stops: null, legs: null, previewing: null, drawingIndex: null });
+  const applied = useRef<AppliedState>({ scene: null, settings: null, stops: null, legs: null, previewing: null, drawingIndex: null, routeEditLegId: null });
   const overview = useRef<OverviewCache | null>(null);
   /** Set when a stop was dragged on the map: the user chose this view, so the route changes that follow must not re-frame it. */
   const holdCamera = useRef(false);
+  /** Set when a tap on the map opened a leg for route editing: the camera stays on what the user was looking at. */
+  const keepCameraForRouteEdit = useRef(false);
+  /** The leg opened for route editing stays framed while the stage grows around it, until the user takes the map. */
+  const reframeRouteLeg = useRef(false);
 
   // Latest render's values for the animation loop and subscriptions, which must not re-subscribe per edit.
-  const live = useRef<LiveState>({ film, timeline, viewport, scene, fit, drawingIndex, dateRange }).current;
+  const live = useRef<LiveState>({ film, timeline, viewport, scene, fit, drawingIndex, routeEditIndex, frameViewport, dateRange }).current;
   live.film = film;
   live.timeline = timeline;
   live.viewport = viewport;
   live.scene = scene;
   live.fit = fit;
   live.drawingIndex = drawingIndex;
+  live.routeEditIndex = routeEditIndex;
+  live.frameViewport = frameViewport;
   live.dateRange = dateRange;
 
   const reportFailure = useCallback((kind: StageFailure['kind'], error: unknown) => {
@@ -252,7 +301,16 @@ export function Stage() {
             overview.current = cached;
           }
           frame = cached.frame;
-          if (moveCamera) currentScene?.applyFrame(live.drawingIndex >= 0 ? legFrame(frame, currentFilm, live.drawingIndex, live.viewport, live.fit.scale) : frame);
+          if (moveCamera) {
+            let camera = frame;
+            if (live.drawingIndex >= 0) {
+              const points = [currentFilm.stops[live.drawingIndex].lngLat, currentFilm.stops[live.drawingIndex + 1].lngLat];
+              camera = focusFrame(frame, points, live.viewport, live.fit.scale, DRAWING_HINT_BAND);
+            } else if (live.routeEditIndex >= 0) {
+              camera = focusFrame(frame, routeFocus(currentFilm, live.routeEditIndex), live.frameViewport, live.fit.scale, 0);
+            }
+            currentScene?.applyFrame(camera);
+          }
         }
         paintOverlay(frame);
       } catch (error) {
@@ -306,6 +364,27 @@ export function Stage() {
       .finally(() => setLocating((count) => count - 1));
   }, []);
 
+  /** A tap on a leg's line opens its route for editing; anywhere else it ends route editing, or else adds a stop. */
+  const handleMapClick = useCallback(
+    (lngLat: LngLat) => {
+      const state = useEditor.getState();
+      const currentScene = live.scene;
+      if (!state.film || state.previewing || state.drawingLegId || !currentScene) return;
+      const center = centerLongitude(currentScene, live.fit.width, live.fit.height);
+      const [x, y] = containerPoint(currentScene, lngLat, center);
+      const legIndex = pathNear(currentScene, state.film.legs.map((leg) => leg.geometry), x, y, LEG_TAP_PIXELS, center);
+      if (legIndex >= 0) {
+        if (state.film.legs[legIndex].id !== state.routeEditLegId) keepCameraForRouteEdit.current = true;
+        state.startRouteEditing(legIndex);
+      } else if (state.routeEditLegId) {
+        state.stopRouteEditing();
+      } else {
+        addPlaceAt(lngLat);
+      }
+    },
+    [live, addPlaceAt],
+  );
+
   useLayoutEffect(() => {
     const element = areaRef.current;
     if (!element) return;
@@ -324,7 +403,7 @@ export function Stage() {
     canvas.height = Math.max(1, Math.round(fit.height * window.devicePixelRatio));
     // Resized in place: rotating a phone or dragging the sheet must not rebuild the map.
     live.scene?.fitContainer(fit.scale);
-    renderFrame(false);
+    renderFrame(live.routeEditIndex >= 0 && reframeRouteLeg.current);
   }, [fit.width, fit.height, fit.scale, live, renderFrame]);
 
   // One scene per editor session; only an aspect change (a different canonical viewport) rebuilds it.
@@ -356,14 +435,14 @@ export function Stage() {
           return;
         }
         created.fitContainer(live.fit.scale);
-        const stopListening = [created.onMapClick(addPlaceAt), created.onStopClick(selectStop)];
+        const stopListening = [created.onMapClick(handleMapClick), created.onStopClick(selectStop)];
         const destroy = teardown;
         teardown = () => {
           for (const stop of stopListening) stop();
           destroy();
         };
         appliedRatio.current = pixelRatio;
-        applied.current = { scene: created, settings, stops: null, legs: null, previewing: null, drawingIndex: null };
+        applied.current = { scene: created, settings, stops: null, legs: null, previewing: null, drawingIndex: null, routeEditLegId: null };
         setFailure((current) => (current?.kind === 'map' ? null : current));
         setScene(created);
       })
@@ -379,7 +458,7 @@ export function Stage() {
       setScene(null);
       teardown();
     };
-  }, [filmId, aspect, attempt, measured, live, addPlaceAt, selectStop, reportFailure]);
+  }, [filmId, aspect, attempt, measured, live, handleMapClick, selectStop, reportFailure]);
 
   // Film -> scene. Runs per edit, never per animation frame.
   useEffect(() => {
@@ -390,7 +469,14 @@ export function Stage() {
       transportRef.current?.setTime(playhead.current);
       return;
     }
-    const modeChanged = last.previewing !== previewing || last.drawingIndex !== drawingIndex;
+    // Route editing ends where it began, the way drawing does; opening it frames the leg unless a tap on its line did.
+    const routeEditChanged = last.routeEditLegId !== routeEditLegId;
+    const modeChanged = last.previewing !== previewing || last.drawingIndex !== drawingIndex || (routeEditChanged && !editingRoute);
+    const frameRouteLeg = routeEditChanged && editingRoute && !keepCameraForRouteEdit.current;
+    if (routeEditChanged) {
+      keepCameraForRouteEdit.current = false;
+      reframeRouteLeg.current = frameRouteLeg;
+    }
     const shapeChanged = !sameShape(last.stops, last.legs, film.stops, sceneLegs);
     if (modeChanged || last.stops?.length !== film.stops.length) holdCamera.current = false;
     try {
@@ -413,10 +499,12 @@ export function Stage() {
     last.legs = sceneLegs;
     last.previewing = previewing;
     last.drawingIndex = drawingIndex;
-    // While a leg is drawn or after a stop was dragged the camera is where the user put it; a route arriving must not take it away.
-    renderFrame(modeChanged || (shapeChanged && drawingIndex < 0 && !holdCamera.current));
+    last.routeEditLegId = routeEditLegId;
+    // While a leg is drawn or its route edited, or after a stop was dragged, the camera is where the user put it; a route
+    // arriving must not take it away.
+    renderFrame(modeChanged || frameRouteLeg || (shapeChanged && drawingIndex < 0 && !editingRoute && !holdCamera.current));
     transportRef.current?.setTime(playhead.current);
-  }, [scene, film, sceneLegs, previewing, drawingIndex, renderFrame, reportFailure]);
+  }, [scene, film, sceneLegs, previewing, drawingIndex, routeEditLegId, editingRoute, renderFrame, reportFailure]);
 
   useEffect(() => {
     overlay.current.failed = false;
@@ -563,11 +651,23 @@ export function Stage() {
   const frameStyle = { width: fit.width, height: fit.height, '--stage-scale': fit.scale, visibility: measured ? undefined : 'hidden' } as CSSProperties;
   const drawnFrom = drawing ? film.stops[drawingIndex] : undefined;
   const drawnTo = drawing ? film.stops[drawingIndex + 1] : undefined;
+  const routeEditLeg = editingRoute ? film.legs[routeEditIndex] : undefined;
 
   return (
     <section className="stage" aria-label={t.preview} style={{ '--film-aspect': `${viewport.width} / ${viewport.height}` } as CSSProperties}>
-      <div className="stage__area" ref={areaRef}>
-        <div className="stage__frame" style={frameStyle} data-mode={previewing ? 'preview' : drawing ? 'draw' : 'edit'} data-tilt-shift={film.settings.tiltShift || undefined}>
+      <div
+        className="stage__area"
+        ref={areaRef}
+        onPointerDownCapture={() => {
+          reframeRouteLeg.current = false;
+        }}
+      >
+        <div
+          className="stage__frame"
+          style={frameStyle}
+          data-mode={previewing ? 'preview' : drawing ? 'draw' : routeEditLeg ? 'route' : 'edit'}
+          data-tilt-shift={film.settings.tiltShift || undefined}
+        >
           <div className="stage__map" ref={mapRef} style={{ width: fit.width, height: fit.height }} />
           {film.settings.tiltShift ? (
             <>
@@ -579,7 +679,21 @@ export function Stage() {
           {!scene || previewing ? null : drawing && drawnFrom && drawnTo ? (
             <DrawingLayer scene={scene} viewport={mapSize} scale={1} from={drawnFrom.lngLat} to={drawnTo.lngLat} color={film.settings.lineColor} drawing={drawing} />
           ) : (
-            <StopHandles scene={scene} viewport={mapSize} scale={1} stops={film.stops} onSelect={selectStop} onMove={moveStop} />
+            <>
+              {routeEditLeg ? (
+                <RouteEditing
+                  key={routeEditLeg.id}
+                  scene={scene}
+                  viewport={mapSize}
+                  legIndex={routeEditIndex}
+                  leg={routeEditLeg}
+                  from={film.stops[routeEditIndex].lngLat}
+                  to={film.stops[routeEditIndex + 1].lngLat}
+                  color={film.settings.lineColor}
+                />
+              ) : null}
+              <StopHandles scene={scene} viewport={mapSize} scale={1} stops={film.stops} onSelect={selectStop} onMove={moveStop} />
+            </>
           )}
           {failure ? (
             <div className="stage__error" role="alert">

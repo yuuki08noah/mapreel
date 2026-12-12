@@ -53,6 +53,13 @@ const CHUNK_TARGET_METERS = 350_000;
 const MINIMUM_SPLIT_METERS = CHUNK_TARGET_METERS / 2;
 const DETOUR_RATIO_LIMIT = 1.8;
 const WAYPOINT_SHIFT_METERS = 30_000;
+// Beyond these a result is no train ride (e.g. a stop on an island without railway snapped to a tourist line far away):
+// a stop farther than max(5 km, a quarter of the straight distance) from its track, or a track 3× (under 100 km) or 2× the straight distance.
+const SNAP_LIMIT_MINIMUM_METERS = 5_000;
+const SNAP_LIMIT_SHARE = 0.25;
+const SHORT_TRIP_METERS = 100_000;
+const SHORT_TRIP_MAXIMUM_RATIO = 3;
+const MAXIMUM_RATIO = 2;
 const ROUTED_MAXIMUM_POINTS = 3000;
 const ENDPOINT_TOLERANCE_DEGREES = 1e-6;
 // brouter.de answers 400 "operation killed by thread-priority-watchdog" or 403 "Please, retry later!" when it cuts a long search short.
@@ -209,8 +216,21 @@ function midpoint(from: LngLat, to: LngLat): LngLat {
   return greatCirclePath(from, to, distanceMeters(from, to) / 2)[1];
 }
 
+/** Whether `path` (`lengthMeters` long) can be a train ride from `from` to `to`: both stops near its ends and not too roundabout. */
+function plausibleRail(path: LngLat[], lengthMeters: number, from: LngLat, to: LngLat): boolean {
+  const straightMeters = distanceMeters(from, to);
+  const snapLimitMeters = Math.max(SNAP_LIMIT_MINIMUM_METERS, SNAP_LIMIT_SHARE * straightMeters);
+  const maximumRatio = straightMeters < SHORT_TRIP_METERS ? SHORT_TRIP_MAXIMUM_RATIO : MAXIMUM_RATIO;
+  return distanceMeters(from, path[0]) <= snapLimitMeters
+    && distanceMeters(to, path[path.length - 1]) <= snapLimitMeters
+    && lengthMeters <= maximumRatio * straightMeters;
+}
+
+/** Track length over straight distance; Infinity for no route or an implausible one. */
 function detourRatio(answer: BrouterAnswer, from: LngLat, to: LngLat): number {
-  return answer.kind === 'route' ? answer.lengthMeters / Math.max(distanceMeters(from, to), 1) : Infinity;
+  return answer.kind === 'route' && plausibleRail(answer.path, answer.lengthMeters, from, to)
+    ? answer.lengthMeters / Math.max(distanceMeters(from, to), 1)
+    : Infinity;
 }
 
 function pointKey(point: LngLat): string {
@@ -238,7 +258,8 @@ function appendChunk(stitched: LngLat[], chunk: LngLat[], previousChunkStart: nu
 }
 
 /** Routes `waypoints[i] → waypoints[i + 1]` in order while the next chunk is already requested, so two chunks run at once.
- *  Overloaded chunks are halved; an interior waypoint whose chunk detours or finds no track is shifted sideways once. */
+ *  Overloaded chunks are halved; an interior waypoint whose chunk detours, finds no track or is implausible is shifted sideways once.
+ *  Null as soon as a chunk stays without a plausible route. */
 async function routeThroughWaypoints(waypoints: LngLat[], signal: AbortSignal): Promise<LngLat[] | null> {
   const requests = new Map<string, ChunkRequest>();
   function request(from: LngLat, to: LngLat): Promise<BrouterAnswer> {
@@ -294,7 +315,7 @@ async function routeThroughWaypoints(waypoints: LngLat[], signal: AbortSignal): 
           waypoints[index + 1] = to;
         }
       }
-      if (answer.kind !== 'route') return null;
+      if (answer.kind !== 'route' || !plausibleRail(answer.path, answer.lengthMeters, from, to)) return null;
       chunkStart = appendChunk(stitched, answer.path, chunkStart);
     }
     return stitched;
@@ -335,6 +356,7 @@ export async function routeRail(from: LngLat, to: LngLat, signal?: AbortSignal):
   signal?.throwIfAborted();
   if (!routed) return null;
   const path = connectEndpoints(routed, from, to);
+  if (!plausibleRail(path, pathLengthMeters(path), from, to)) return null;
   routeCache.set(cacheKey, path);
   return path;
 }

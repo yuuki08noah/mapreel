@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { LngLat } from '../core/types';
 import { distanceMeters, mercatorX, mercatorY } from '../core/geo';
-import { flightArcPath, greatCirclePath, makeLongitudesContinuous, simplifyPath } from './geometry';
+import { flightPathThrough } from './airroute';
+import { flightArcPath, greatCirclePath, joinSections, makeLongitudesContinuous, simplifyPath } from './geometry';
 import { directPath, travelDistanceMeters } from './routing';
 
 const TOKYO: LngLat = [139.6917, 35.6895];
@@ -198,5 +199,67 @@ describe('makeLongitudesContinuous', () => {
     expect(path[1][0]).toBeCloseTo(180.1, 9);
     expect(path[2][0]).toBeCloseTo(180.8, 9);
     expect(second).toEqual([-179.9, -16.9]);
+  });
+});
+
+describe('joinSections', () => {
+  it('lays the sections end to end without repeating a joint', () => {
+    expect(joinSections([[[0, 0], [1, 1]], [[1, 1], [2, 0]], [[2, 0], [3, 3]]])).toEqual([[0, 0], [1, 1], [2, 0], [3, 3]]);
+  });
+
+  it('keeps both sides of a gap between sections', () => {
+    expect(joinSections([[[0, 0], [1, 1]], [[1.5, 1], [2, 0]]])).toEqual([[0, 0], [1, 1], [1.5, 1], [2, 0]]);
+  });
+
+  it('moves a section by whole turns to start where the one before ended', () => {
+    expect(joinSections([[[170, 0], [185, 1]], [[-175, 1], [-170, 2]]])).toEqual([[170, 0], [185, 1], [190, 2]]);
+  });
+});
+
+describe('directPath through via points', () => {
+  const SEOUL: LngLat = [126.978, 37.5665];
+  const GANGNEUNG: LngLat = [128.8961, 37.7519];
+  const BUSAN: LngLat = [129.0756, 35.1796];
+  const isGangneung = (point: LngLat): boolean => point[0] === GANGNEUNG[0] && point[1] === GANGNEUNG[1];
+
+  it('draws a line straight from via point to via point, densified, passing each via point once', () => {
+    for (const mode of ['line', 'drive', 'train'] as const) {
+      const path = directPath(SEOUL, BUSAN, mode, [GANGNEUNG]);
+      expect(path[0]).toEqual(SEOUL);
+      expect(path[path.length - 1]).toEqual(BUSAN);
+      expect(path.filter(isGangneung)).toHaveLength(1);
+      expect(path.length).toBe(Math.ceil(distanceMeters(SEOUL, GANGNEUNG) / 50_000) + Math.ceil(distanceMeters(GANGNEUNG, BUSAN) / 50_000) + 1);
+      for (let index = 1; index < path.length; index++) expect(distanceMeters(path[index - 1], path[index])).toBeLessThanOrEqual(50_001);
+    }
+  });
+
+  it('keeps longitudes continuous across the antimeridian whichever side a via point is given on', () => {
+    const from: LngLat = [170, -10];
+    const to: LngLat = [-170, -15];
+    const path = directPath(from, to, 'line', [[-175, -12]]);
+    expect(directPath(from, to, 'line', [[185, -12]])).toEqual(path);
+    expect(path).toContainEqual([185, -12]);
+    expect(path[path.length - 1]).toEqual([190, -15]);
+    for (let index = 1; index < path.length; index++) expect(Math.abs(path[index][0] - path[index - 1][0])).toBeLessThan(1);
+  });
+
+  it('draws boat stand-ins on great circles from via point to via point', () => {
+    const via: LngLat = [-150, 45];
+    const path = directPath(TOKYO, LOS_ANGELES, 'sea', [via]);
+    expect(path).toEqual(joinSections([greatCirclePath(TOKYO, via), greatCirclePath(via, LOS_ANGELES)]));
+    expect(path.some((vertex) => Math.abs(vertex[0] - (via[0] + 360)) < 1e-9 && vertex[1] === via[1])).toBe(true);
+    expect(path[path.length - 1][0]).toBeCloseTo(LOS_ANGELES[0] + 360, 9);
+  });
+
+  it('curves a flight smoothly through its via points', () => {
+    expect(directPath(SEOUL, BUSAN, 'flight', [GANGNEUNG])).toEqual(flightPathThrough([SEOUL, GANGNEUNG, BUSAN]));
+  });
+
+  it('draws the plain path for an empty via list or via points on top of the stops', () => {
+    for (const mode of ['flight', 'drive', 'bus', 'bike', 'walk', 'train', 'sea', 'line'] as const) {
+      const plain = directPath(TOKYO, LOS_ANGELES, mode);
+      expect(directPath(TOKYO, LOS_ANGELES, mode, [])).toEqual(plain);
+      expect(directPath(TOKYO, LOS_ANGELES, mode, [TOKYO, [LOS_ANGELES[0] + 360, LOS_ANGELES[1]]])).toEqual(plain);
+    }
   });
 });

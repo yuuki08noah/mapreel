@@ -1,4 +1,5 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import { DEFAULT_VEHICLE } from '../../core/defaults';
 import { travelDistanceMeters } from '../../core/geo';
 import type { FilmSettings, Leg, LngLat, Stop } from '../../core/types';
 import { useLanguage } from '../../i18n';
@@ -10,6 +11,7 @@ import { InlineText } from './InlineText';
 import { MODE_OPTIONS, VEHICLE_OPTIONS, flagEmoji, formatDistance } from './labels';
 import { MenuPicker } from './MenuPicker';
 import { editorMessages } from './messages';
+import { RouteIcon } from './routeEditing';
 import { StopPhotos, photosFromFiles } from './StopPhotos';
 
 const AUTO_SCROLL_EDGE = 48;
@@ -89,16 +91,19 @@ interface LegRowProps {
   selected: boolean;
   /** This leg is the one being drawn on the map right now. */
   drawing: boolean;
+  /** This leg's route is the one being edited on the map right now. */
+  editingRoute: boolean;
   notice: LegNotice | undefined;
   units: FilmSettings['units'];
   from: LngLat;
   to: LngLat;
 }
 
-const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, units, from, to }: LegRowProps) {
+const LegRow = memo(function LegRow({ leg, index, selected, drawing, editingRoute, notice, units, from, to }: LegRowProps) {
   const language = useLanguage();
   const t = editorMessages[language];
-  const kilometers = travelDistanceMeters(leg.mode, from, to, leg.geometry) / 1000;
+  const kilometers = travelDistanceMeters(leg.mode, from, to, leg.geometry, leg.via) / 1000;
+  const viaCount = leg.via?.length ?? 0;
   const drawLabel = leg.drawn ? t.redraw : t.drawByHand;
   const noticeText = notice ? storeMessages[language][notice] : undefined;
   return (
@@ -107,58 +112,102 @@ const LegRow = memo(function LegRow({ leg, index, selected, drawing, notice, uni
       data-selected={selected || undefined}
       data-status={leg.status}
       data-drawn={leg.drawn || undefined}
+      data-details={leg.drawn || viaCount > 0 || undefined}
       onClick={() => useEditor.getState().select({ kind: 'leg', index })}
     >
-      <MenuPicker label={t.travelMode} value={leg.mode} options={MODE_OPTIONS[language]} onChange={(mode) => useEditor.getState().updateLeg(index, { mode })} />
-      <MenuPicker
-        label={t.vehicleOnMap}
-        prefix={t.vehiclePrefix}
-        value={leg.vehicle}
-        options={VEHICLE_OPTIONS[language]}
-        onChange={(vehicle) => useEditor.getState().updateLeg(index, { vehicle })}
-      />
-      <Tooltip content={drawLabel}>
-        <button
-          type="button"
-          className="leg-row__draw"
-          aria-label={drawLabel}
-          aria-pressed={drawing}
-          onClick={(event) => {
-            event.stopPropagation();
-            const state = useEditor.getState();
-            if (drawing) state.cancelDrawing();
-            else state.startDrawing(index);
-          }}
-        >
-          <PenIcon size={14} />
-        </button>
-      </Tooltip>
-      <span className="leg-row__distance">{formatDistance(kilometers, units, language)}</span>
-      {leg.status === 'pending' ? (
-        <span className="leg-row__status">
-          <span className="spinner" role="status" aria-label={t.findingRoute} />
-        </span>
-      ) : noticeText ? (
-        <button
-          type="button"
-          className="leg-row__status leg-row__warning"
-          aria-label={t.legNoticeRetry(noticeText)}
-          title={t.legNoticeRetryTitle(noticeText)}
-          onClick={(event) => {
-            event.stopPropagation();
-            useEditor.getState().rerouteLeg(index);
-          }}
-        >
-          <Icon name="warning" size={16} />
-        </button>
-      ) : null}
-      {leg.drawn ? (
-        <span className="leg-row__drawn">
-          <span className="leg-row__badge" title={t.drawnBadgeTitle}>
-            <PenIcon size={12} />
-            {t.drawnBadge}
+      <div className="leg-row__main">
+        <MenuPicker
+          label={t.travelMode}
+          value={leg.mode}
+          options={MODE_OPTIONS[language]}
+          hint={leg.modeAuto ? t.autoMode : undefined}
+          onChange={(mode) => useEditor.getState().updateLeg(index, { mode })}
+        />
+        <MenuPicker
+          label={t.vehicleOnMap}
+          prefix={t.vehiclePrefix}
+          compact={leg.vehicle === DEFAULT_VEHICLE[leg.mode]}
+          value={leg.vehicle}
+          options={VEHICLE_OPTIONS[language]}
+          onChange={(vehicle) => useEditor.getState().updateLeg(index, { vehicle })}
+        />
+        <Tooltip content={drawLabel}>
+          <button
+            type="button"
+            className="leg-row__tool"
+            aria-label={drawLabel}
+            aria-pressed={drawing}
+            onClick={(event) => {
+              event.stopPropagation();
+              const state = useEditor.getState();
+              if (drawing) state.cancelDrawing();
+              else state.startDrawing(index);
+            }}
+          >
+            <PenIcon size={14} />
+          </button>
+        </Tooltip>
+        <Tooltip content={t.editRoute}>
+          <button
+            type="button"
+            className="leg-row__tool"
+            aria-label={t.editRoute}
+            aria-pressed={editingRoute}
+            onClick={(event) => {
+              event.stopPropagation();
+              const state = useEditor.getState();
+              if (editingRoute) state.stopRouteEditing();
+              else state.startRouteEditing(index);
+            }}
+          >
+            <RouteIcon size={15} />
+          </button>
+        </Tooltip>
+        <span className="leg-row__distance">{formatDistance(kilometers, units, language)}</span>
+        {leg.status === 'pending' ? (
+          <span className="leg-row__status">
+            <span className="spinner" role="status" aria-label={t.findingRoute} />
           </span>
-        </span>
+        ) : noticeText ? (
+          <button
+            type="button"
+            className="leg-row__status leg-row__warning"
+            aria-label={t.legNoticeRetry(noticeText)}
+            title={t.legNoticeRetryTitle(noticeText)}
+            onClick={(event) => {
+              event.stopPropagation();
+              useEditor.getState().rerouteLeg(index);
+            }}
+          >
+            <Icon name="warning" size={16} />
+          </button>
+        ) : null}
+      </div>
+      {leg.drawn || viaCount > 0 ? (
+        <div className="leg-row__details">
+          {leg.drawn ? (
+            <span className="leg-row__badge" title={t.drawnBadgeTitle}>
+              <PenIcon size={12} />
+              {t.drawnBadge}
+            </span>
+          ) : (
+            <span className="leg-row__badge">
+              <RouteIcon size={12} />
+              {t.viaCount(viaCount)}
+            </span>
+          )}
+          <button
+            type="button"
+            className="leg-row__reset"
+            title={t.resetRouteTitle}
+            onClick={(event) => {
+              event.stopPropagation();
+              useEditor.getState().resetRoute(index);
+            }}
+          >
+            {t.resetRoute}
+          </button>
+        </div>
       ) : null}
     </div>
   );
@@ -201,6 +250,7 @@ export function StopList() {
   const legNotices = useEditor((state) => state.legNotices);
   const photos = useEditor((state) => state.photos);
   const drawingLegId = useEditor((state) => state.drawingLegId);
+  const routeEditLegId = useEditor((state) => state.routeEditLegId);
 
   const listRef = useRef<HTMLOListElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
@@ -323,7 +373,7 @@ export function StopList() {
     const slots = items.map((item) => item.offsetHeight);
     // Wherever a row lands it gets a leg row under it, except in the last place; counting one for the last row too
     // makes every slot the height the row has after the drop. The leg it gets there is a new, routed one.
-    const legRow = list.querySelector<HTMLElement>('.leg-row:not([data-drawn])') ?? list.querySelector<HTMLElement>('.leg-row');
+    const legRow = list.querySelector<HTMLElement>('.leg-row:not([data-details])') ?? list.querySelector<HTMLElement>('.leg-row');
     slots[slots.length - 1] += legRow?.offsetHeight ?? 0;
     let lowest = 0;
     let highest = 0;
@@ -383,7 +433,8 @@ export function StopList() {
 
   let totalKilometers = 0;
   for (let index = 0; index < legs.length; index++) {
-    totalKilometers += travelDistanceMeters(legs[index].mode, stops[index].lngLat, stops[index + 1].lngLat, legs[index].geometry) / 1000;
+    const leg = legs[index];
+    totalKilometers += travelDistanceMeters(leg.mode, stops[index].lngLat, stops[index + 1].lngLat, leg.geometry, leg.via) / 1000;
   }
 
   return (
@@ -421,6 +472,7 @@ export function StopList() {
                   index={index}
                   selected={selection?.kind === 'leg' && selection.index === index}
                   drawing={leg.id === drawingLegId}
+                  editingRoute={leg.id === routeEditLegId}
                   notice={legNotices[leg.id]}
                   units={units}
                   from={stop.lngLat}

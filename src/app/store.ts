@@ -6,7 +6,7 @@ import { LANGUAGES, getLanguage, messagesFor, type Language } from '../i18n';
 import type { Place } from '../services/geocode';
 import type { ImportedStop } from '../services/importers';
 import { flightArcPath } from '../services/geometry';
-import { directPath, ROUTE_VERSION, routeLeg } from '../services/routing';
+import { directPath, ROUTE_VERSION, routeLeg, type RoutedLeg } from '../services/routing';
 import { deletePhotos, getFilm, getPhoto, saveFilm, savePhotos } from '../storage/db';
 import { distanceKm, followsGreatCircle, samePath } from './geo';
 import { inBothLanguages, storeMessages, type LegNotice, type LocalizedText } from './messages';
@@ -39,6 +39,8 @@ export interface EditorState {
   legNotices: Record<string, LegNotice>;
   /** Id of the leg whose route is being drawn by hand on the stage, or null. Session-only. */
   drawingLegId: string | null;
+  /** Id of the leg whose route is being edited through via points on the stage, or null. Session-only. */
+  routeEditLegId: string | null;
   /** Whether the open film's latest edit has reached browser storage. `error`: the write failed and is retried. */
   saveStatus: SaveStatus;
   /** When the open film was last written in this session, or null before its first write. */
@@ -60,8 +62,8 @@ export interface EditorState {
   removeStop(index: number): void;
   moveStop(from: number, to: number): void;
   updateStop(index: number, patch: StopPatch): void;
-  /** Changing `mode` re-routes the leg and resets vehicle to the mode default unless `vehicle` is also given.
-   *  On a hand-drawn leg that replaces the drawing with a route. */
+  /** Changing `mode` re-routes the leg through its via points, ends its automatic mode and resets vehicle to the mode
+   *  default unless `vehicle` is also given. On a hand-drawn leg that replaces the drawing with a route. */
   updateLeg(index: number, patch: LegPatch): void;
   /** Requests the route again after a fallback or failure. Not an undo step. Hand-drawn legs are left alone. */
   rerouteLeg(index: number): void;
@@ -71,8 +73,20 @@ export interface EditorState {
   startDrawing(index: number): void;
   cancelDrawing(): void;
   /** Replaces a leg's route with a hand-drawn path through `vertices` (the leg's stops are added as endpoints).
-   *  Mode and vehicle stay as they are; the leg is never routed again until its mode changes. One undo step. */
+   *  Mode and vehicle stay as they are; the leg is never routed again until its mode changes or its route is edited
+   *  or reset. Via points go. One undo step. */
   drawLeg(index: number, vertices: LngLat[]): void;
+  /** Shows a leg's route for editing on the stage and leaves preview and drawing. A hand-drawn leg turns back into a found
+   *  route without via points, as one undo step. */
+  startRouteEditing(index: number): void;
+  stopRouteEditing(): void;
+  /** Puts a via point into the leg's route at `insertAt` (0 = right after the leg's first stop) and finds the route through
+   *  it again. One undo step; a hand-drawn leg loses its drawing. */
+  addVia(legIndex: number, insertAt: number, lngLat: LngLat): void;
+  moveVia(legIndex: number, viaIndex: number, lngLat: LngLat): void;
+  removeVia(legIndex: number, viaIndex: number): void;
+  /** Drops the leg's via points and hand drawing and finds its automatic route again. One undo step. */
+  resetRoute(legIndex: number): void;
   /** Stores the photos, then appends them to the stop. One undo step. */
   addStopPhotos(index: number, photos: PhotoRecord[]): Promise<void>;
   /** Takes a photo off a stop. The stored photo stays, so undo can bring it back. */
@@ -103,6 +117,8 @@ const MAX_CONCURRENT_ROUTES = 3;
 const ROUTE_CACHE_LIMIT = 256;
 // Past the 60 s a routing provider rests after a timeout or refusal; any sooner and the retry falls back without asking.
 const STRAIGHT_LEG_RETRY_DELAY_MS = 65_000;
+/** Shortest straight hop an automatic leg flies when its own mode found no way; shorter ones keep a straight line. */
+const MIN_FLIGHT_KM = 80;
 
 const NO_PHOTOS: Record<string, PhotoRecord> = {};
 const NO_NOTICES: Record<string, LegNotice> = {};
@@ -121,6 +137,7 @@ const CLOSED_SESSION = {
   error: null,
   legNotices: NO_NOTICES,
   drawingLegId: null,
+  routeEditLegId: null,
   saveStatus: 'saved',
   lastSavedAt: null,
 } satisfies Partial<EditorState>;
@@ -157,6 +174,7 @@ function commit(patch: Partial<Film>, kind: string | null, extra?: Partial<Edito
     next.legNotices = noticesFor(film, state.legNotices);
     // Drawing mode ends when its leg is no longer there to draw (a stop was removed, the order changed).
     if (state.drawingLegId && next.drawingLegId === undefined && !film.legs.some((leg) => leg.id === state.drawingLegId)) next.drawingLegId = null;
+    if (state.routeEditLegId && next.routeEditLegId === undefined && !film.legs.some((leg) => leg.id === state.routeEditLegId)) next.routeEditLegId = null;
   }
   useEditor.setState(next);
   if (patch.legs) {
@@ -176,6 +194,7 @@ function restore(film: Film): void {
     selection: state.film ? followSelection(state.selection, state.film, film) : null,
     legNotices: noticesFor(film, state.legNotices),
     drawingLegId: film.legs.some((leg) => leg.id === state.drawingLegId) ? state.drawingLegId : null,
+    routeEditLegId: film.legs.some((leg) => leg.id === state.routeEditLegId) ? state.routeEditLegId : null,
   });
   syncRouting();
   syncPlayback();
@@ -373,8 +392,10 @@ interface RouteJob {
 const inflightRoutes = new Map<string, RouteJob>();
 let routeQueue: string[] = [];
 
-function routeKey(mode: TravelMode, from: LngLat, to: LngLat): string {
-  return `${mode}|${from[0]},${from[1]}|${to[0]},${to[1]}`;
+function routeKey(mode: TravelMode, from: LngLat, to: LngLat, via?: readonly LngLat[]): string {
+  let key = `${mode}|${from[0]},${from[1]}|${to[0]},${to[1]}`;
+  if (via) for (const point of via) key += `|${point[0]},${point[1]}`;
+  return key;
 }
 
 function rememberRoute(key: string, geometry: LngLat[]): void {
@@ -382,8 +403,9 @@ function rememberRoute(key: string, geometry: LngLat[]): void {
   routeCache.set(key, geometry);
 }
 
+/** A new leg, its travel mode picked automatically from its two stops. */
 function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
-  const mode = guessMode(distanceKm(from.lngLat, to.lngLat));
+  const mode = guessMode(distanceKm(from.lngLat, to.lngLat), from.hub, to.hub);
   const provided = providedGeometry && providedGeometry.length >= 2 ? providedGeometry : null;
   const cached = provided ? undefined : routeCache.get(routeKey(mode, from.lngLat, to.lngLat));
   const geometry = provided ?? cached;
@@ -392,6 +414,7 @@ function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
     from: from.id,
     to: to.id,
     mode,
+    modeAuto: true,
     vehicle: DEFAULT_VEHICLE[mode],
     geometry: geometry ?? [],
     status: geometry ? 'ok' : 'pending',
@@ -403,6 +426,27 @@ function createLeg(from: Stop, to: Stop, providedGeometry?: LngLat[]): Leg {
   return leg;
 }
 
+/** An automatic leg whose stop moved, with the mode picked again for where its stops are now. */
+function withAutoMode(leg: Leg, from: Stop, to: Stop): Leg {
+  const mode = guessMode(distanceKm(from.lngLat, to.lngLat), from.hub, to.hub);
+  return mode === leg.mode ? leg : { ...leg, mode, vehicle: DEFAULT_VEHICLE[mode] };
+}
+
+/** An automatically picked mode that found no way of its own, swapped for one that suits the route it got: a train with
+ *  no railway goes by road on that route, and a train or boat left with a straight line flies instead, unless the hop is
+ *  too short to fly, where a train keeps the straight line. Returns `leg` itself when nothing is swapped. */
+function withSubstituteMode(leg: Leg, substitute: NonNullable<RoutedLeg['substitute']>, from: Stop, to: Stop): Leg {
+  let mode: TravelMode | null = null;
+  if (substitute === 'road') mode = leg.mode === 'train' ? 'drive' : null;
+  else if (distanceKm(from.lngLat, to.lngLat) >= MIN_FLIGHT_KM) mode = leg.mode === 'train' || leg.mode === 'sea' ? 'flight' : null;
+  else mode = leg.mode === 'train' ? 'line' : null;
+  if (!mode) return leg;
+  const swapped: Leg = { ...leg, mode, vehicle: DEFAULT_VEHICLE[mode] };
+  if (mode === 'flight') swapped.geometry = directPath(from.lngLat, to.lngLat, 'flight', leg.via);
+  delete swapped.fallback;
+  return swapped;
+}
+
 function awaitingRoute(leg: Leg): Leg {
   const pending: Leg = { ...leg, geometry: [], status: 'pending' };
   delete pending.fallback;
@@ -410,13 +454,30 @@ function awaitingRoute(leg: Leg): Leg {
   return pending;
 }
 
-/** Drops a leg's route (and a hand drawing) so it is requested again, or served from the session cache. */
+/** Drops a leg's route (and a hand drawing) so it is requested again through its via points, or served from the session cache. */
 function unrouted(leg: Leg, from: Stop, to: Stop): Leg {
-  const cached = routeCache.get(routeKey(leg.mode, from.lngLat, to.lngLat));
+  const cached = routeCache.get(routeKey(leg.mode, from.lngLat, to.lngLat, leg.via));
   const next: Leg = cached ? { ...leg, geometry: cached, status: 'ok', routeVersion: ROUTE_VERSION } : awaitingRoute(leg);
   delete next.drawn;
   delete next.fallback;
   return next;
+}
+
+/** The leg routed again through `via`, which replaces its via points; an empty list leaves the route automatic. */
+function routedVia(leg: Leg, via: LngLat[], from: Stop, to: Stop): Leg {
+  const next: Leg = { ...leg, via };
+  if (via.length === 0) delete next.via;
+  return unrouted(next, from, to);
+}
+
+/** Routes a leg of the open film again through `via`. One undo step. */
+function commitVia(legIndex: number, via: LngLat[]): void {
+  const film = useEditor.getState().film;
+  const leg = film?.legs[legIndex];
+  if (!film || !leg) return;
+  const legs = film.legs.slice();
+  legs[legIndex] = routedVia(leg, via, film.stops[legIndex], film.stops[legIndex + 1]);
+  commit({ legs }, null);
 }
 
 /** A leg shown as a straight line because routing found no path for it, or failed. */
@@ -493,7 +554,7 @@ function syncRouting(): void {
   if (film) {
     for (let index = 0; index < film.legs.length; index++) {
       const leg = film.legs[index];
-      if (leg.status === 'pending' && !leg.drawn) pending.set(leg.id, routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat));
+      if (leg.status === 'pending' && !leg.drawn) pending.set(leg.id, routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat, leg.via));
     }
   }
   if (pending.size === 0 && inflightRoutes.size === 0 && routeQueue.length === 0) return;
@@ -515,7 +576,7 @@ function syncPlayback(): void {
   if (!state.film) return;
   const pending = state.film.legs.some((leg) => leg.status === 'pending');
   if (pending && state.playing) useEditor.setState({ playing: false, waitingToPlay: true });
-  else if (!pending && state.waitingToPlay) useEditor.setState({ waitingToPlay: false, playing: true, previewing: true, drawingLegId: null });
+  else if (!pending && state.waitingToPlay) useEditor.setState({ waitingToPlay: false, playing: true, previewing: true, drawingLegId: null, routeEditLegId: null });
 }
 
 /** Sends the legs `retry` picks back to routing. Not an undo step; hand-drawn legs are never routed. */
@@ -546,25 +607,34 @@ function pumpRouting(): void {
     if (!leg || leg.status !== 'pending' || leg.drawn) continue;
     const from = film.stops[index].lngLat;
     const to = film.stops[index + 1].lngLat;
-    const key = routeKey(leg.mode, from, to);
+    const key = routeKey(leg.mode, from, to, leg.via);
     const controller = new AbortController();
     inflightRoutes.set(legId, { controller, key });
-    routeLeg(from, to, leg.mode, controller.signal).then(
-      (result) => settleRoute(legId, key, controller, result.geometry, result.fallback ? 'fallback' : 'ok'),
+    routeLeg(from, to, leg.mode, controller.signal, leg.via).then(
+      (result) => settleRoute(legId, key, controller, result.geometry, result.fallback ? 'fallback' : 'ok', result.substitute),
       (error: unknown) => {
         if (controller.signal.aborted) return;
         console.error('Routing failed', error);
-        settleRoute(legId, key, controller, [from, to], 'error');
+        settleRoute(legId, key, controller, leg.via ? [from, ...leg.via, to] : [from, to], 'error');
       },
     );
   }
 }
 
-/** Writes a routing result into the open film and every history snapshot that still waits for it, so it never becomes an undo step. */
-function settleRoute(legId: string, key: string, controller: AbortController, geometry: LngLat[], outcome: 'ok' | 'fallback' | 'error'): void {
+/** Writes a routing result into the open film and every history snapshot that still waits for it, so it never becomes an
+ *  undo step. An automatic mode that had to fall back on `substitute` is swapped for one that suits it, the same way. */
+function settleRoute(
+  legId: string,
+  key: string,
+  controller: AbortController,
+  geometry: LngLat[],
+  outcome: 'ok' | 'fallback' | 'error',
+  substitute?: RoutedLeg['substitute'],
+): void {
   if (inflightRoutes.get(legId)?.controller !== controller) return;
   inflightRoutes.delete(legId);
-  if (outcome === 'ok') rememberRoute(key, geometry);
+  // A stand-in is not the mode's own route: another leg of that mode must ask again rather than take it from here.
+  if (outcome === 'ok' && !substitute) rememberRoute(key, geometry);
   const status: LegStatus = outcome === 'error' ? 'error' : 'ok';
 
   const routedLegs = new Map<Leg, Leg>();
@@ -572,12 +642,13 @@ function settleRoute(legId: string, key: string, controller: AbortController, ge
     const index = film.legs.findIndex((leg) => leg.id === legId);
     const leg = film.legs[index];
     if (!leg || leg.status !== 'pending' || leg.drawn) return film;
-    if (routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat) !== key) return film;
+    if (routeKey(leg.mode, film.stops[index].lngLat, film.stops[index + 1].lngLat, leg.via) !== key) return film;
     let routed = routedLegs.get(leg);
     if (!routed) {
       routed = { ...leg, geometry, status };
       if (outcome !== 'error') routed.routeVersion = ROUTE_VERSION;
       if (outcome === 'fallback') routed.fallback = true;
+      if (leg.modeAuto && substitute) routed = withSubstituteMode(routed, substitute, film.stops[index], film.stops[index + 1]);
       routedLegs.set(leg, routed);
     }
     const legs = film.legs.slice();
@@ -659,7 +730,7 @@ function repairedLeg(leg: Leg, from: Stop, to: Stop): Leg {
       return unrouted(leg, from, to);
     case 'flight': {
       const generated = followsGreatCircle(leg.geometry, from.lngLat, to.lngLat) || samePath(leg.geometry, flightArcPath(from.lngLat, to.lngLat));
-      return generated ? { ...leg, geometry: directPath(from.lngLat, to.lngLat, 'flight'), routeVersion: ROUTE_VERSION } : leg;
+      return generated ? { ...leg, geometry: directPath(from.lngLat, to.lngLat, 'flight', leg.via), routeVersion: ROUTE_VERSION } : leg;
     }
     default:
       return leg;
@@ -684,6 +755,7 @@ function stopFromPlace(place: Place): Stop {
   const stop: Stop = { id: uid(), name: place.name, lngLat: place.lngLat, photoIds: [], pause: null, zoom: null };
   if (place.countryCode) stop.countryCode = place.countryCode.toUpperCase();
   if (place.countryName) stop.countryName = place.countryName;
+  if (place.hub) stop.hub = place.hub;
   return stop;
 }
 
@@ -815,7 +887,10 @@ export const useEditor = create<EditorState>()((set, get) => ({
     const legs = film.legs.slice();
     for (const legIndex of [index - 1, index]) {
       const leg = legs[legIndex];
-      if (leg) legs[legIndex] = (leg.drawn ? reanchored : unrouted)(leg, stops[legIndex], stops[legIndex + 1]);
+      if (!leg) continue;
+      const from = stops[legIndex];
+      const to = stops[legIndex + 1];
+      legs[legIndex] = leg.drawn ? reanchored(leg, from, to) : unrouted(leg.modeAuto ? withAutoMode(leg, from, to) : leg, from, to);
     }
     commit({ stops, legs }, kind);
   },
@@ -827,6 +902,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
     let next: Leg = { ...leg, ...patch };
     if (patch.mode !== undefined && patch.mode !== leg.mode) {
       next.vehicle = patch.vehicle ?? DEFAULT_VEHICLE[patch.mode];
+      delete next.modeAuto;
       next = unrouted(next, film.stops[index], film.stops[index + 1]);
     }
     const legs = film.legs.slice();
@@ -845,7 +921,7 @@ export const useEditor = create<EditorState>()((set, get) => ({
   startDrawing(index) {
     const leg = get().film?.legs[index];
     if (!leg) return;
-    set({ drawingLegId: leg.id, selection: { kind: 'leg', index }, playing: false, waitingToPlay: false, previewing: false, time: 0 });
+    set({ drawingLegId: leg.id, routeEditLegId: null, selection: { kind: 'leg', index }, playing: false, waitingToPlay: false, previewing: false, time: 0 });
   },
 
   cancelDrawing() {
@@ -858,9 +934,54 @@ export const useEditor = create<EditorState>()((set, get) => ({
     if (!film || !leg) return;
     const drawn: Leg = { ...leg, geometry: [film.stops[index].lngLat, ...vertices, film.stops[index + 1].lngLat], status: 'ok', drawn: true };
     delete drawn.fallback;
+    delete drawn.via;
     const legs = film.legs.slice();
     legs[index] = drawn;
     commit({ legs }, null, drawingLegId === leg.id ? { drawingLegId: null } : undefined);
+  },
+
+  startRouteEditing(index) {
+    const film = get().film;
+    const leg = film?.legs[index];
+    if (!film || !leg) return;
+    const editing: Partial<EditorState> = { routeEditLegId: leg.id, drawingLegId: null, selection: { kind: 'leg', index }, playing: false, waitingToPlay: false, previewing: false, time: 0 };
+    if (!leg.drawn) {
+      set(editing);
+      return;
+    }
+    const legs = film.legs.slice();
+    legs[index] = routedVia(leg, [], film.stops[index], film.stops[index + 1]);
+    commit({ legs }, null, editing);
+  },
+
+  stopRouteEditing() {
+    if (get().routeEditLegId !== null) set({ routeEditLegId: null });
+  },
+
+  addVia(legIndex, insertAt, lngLat) {
+    const leg = get().film?.legs[legIndex];
+    if (!leg) return;
+    const via = leg.drawn ? [] : (leg.via ?? []);
+    commitVia(legIndex, via.toSpliced(Math.min(Math.max(insertAt, 0), via.length), 0, lngLat));
+  },
+
+  moveVia(legIndex, viaIndex, lngLat) {
+    const via = get().film?.legs[legIndex]?.via;
+    const current = via?.[viaIndex];
+    if (!via || !current || (current[0] === lngLat[0] && current[1] === lngLat[1])) return;
+    commitVia(legIndex, via.with(viaIndex, lngLat));
+  },
+
+  removeVia(legIndex, viaIndex) {
+    const via = get().film?.legs[legIndex]?.via;
+    if (!via?.[viaIndex]) return;
+    commitVia(legIndex, via.toSpliced(viaIndex, 1));
+  },
+
+  resetRoute(legIndex) {
+    const leg = get().film?.legs[legIndex];
+    if (!leg || (!leg.drawn && !leg.via)) return;
+    commitVia(legIndex, []);
   },
 
   async addStopPhotos(index, added) {
@@ -921,11 +1042,11 @@ export const useEditor = create<EditorState>()((set, get) => ({
     const { film, waitingToPlay } = get();
     if (!playing) set({ playing: false, waitingToPlay: false });
     else if (film?.legs.some((leg) => leg.status === 'pending')) set({ waitingToPlay: !waitingToPlay });
-    else set({ playing: true, waitingToPlay: false, previewing: true, drawingLegId: null });
+    else set({ playing: true, waitingToPlay: false, previewing: true, drawingLegId: null, routeEditLegId: null });
   },
 
   seek(time) {
-    set({ time: Math.max(0, time), waitingToPlay: false, previewing: true, drawingLegId: null });
+    set({ time: Math.max(0, time), waitingToPlay: false, previewing: true, drawingLegId: null, routeEditLegId: null });
   },
 
   stopPreview() {

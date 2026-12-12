@@ -1,6 +1,6 @@
 import { getLanguage, messagesFor, type Language } from '../i18n';
 import { FILM_MESSAGES } from './messages';
-import type { FilmSettings, TravelMode, Vehicle, Film } from './types';
+import type { FilmSettings, TravelMode, Vehicle, Film, Stop } from './types';
 
 export const DEFAULT_SETTINGS: FilmSettings = {
   title: '',
@@ -46,11 +46,15 @@ export const DEFAULT_VEHICLE: Record<TravelMode, Vehicle> = {
   line: 'none',
 };
 
-/** Mode guess from straight-line distance in km. */
-export function guessMode(distanceKm: number): TravelMode {
-  if (distanceKm > 600) return 'flight';
-  if (distanceKm > 3) return 'drive';
-  return 'walk';
+/** Straight-line distance past which a new leg flies rather than going overland. */
+const FLIGHT_DISTANCE_KM = 1200;
+
+/** Travel mode for a new leg: a flight between two airports and a boat between two ports; otherwise a flight past
+ *  1200 km in a straight line and a train below that. */
+export function guessMode(distanceKm: number, fromHub?: Stop['hub'], toHub?: Stop['hub']): TravelMode {
+  if (fromHub === 'airport' && toHub === 'airport') return 'flight';
+  if (fromHub === 'port' && toHub === 'port') return 'sea';
+  return distanceKm > FLIGHT_DISTANCE_KM ? 'flight' : 'train';
 }
 
 /** Films saved by older builds lack newer settings; fill them so every reader sees the current shape. */

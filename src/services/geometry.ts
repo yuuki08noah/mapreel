@@ -5,6 +5,7 @@ export const DENSIFY_STEP_METERS = 50_000;
 
 const DEGREES_TO_RADIANS = Math.PI / 180;
 const RADIANS_TO_DEGREES = 180 / Math.PI;
+const JOINT_TOLERANCE_DEGREES = 1e-6;
 
 /** Longitude in [-180, 180]. In-range values come back bit-exact; the modulo in normalizeLongitude would add rounding noise. */
 export function wrapLongitude(longitude: number): number {
@@ -107,6 +108,24 @@ export function makeLongitudesContinuous(path: LngLat[], referenceLongitude: num
     previousLongitude = longitude;
   }
   return path;
+}
+
+/** The sections laid end to end, each moved by whole turns to start where the one before ended, without repeating the
+ *  joint when a section starts on it. Shares point tuples with the sections. */
+export function joinSections(sections: readonly (readonly LngLat[])[]): LngLat[] {
+  const joined = sections[0].slice();
+  for (let sectionIndex = 1; sectionIndex < sections.length; sectionIndex++) {
+    const section = sections[sectionIndex];
+    const joint = joined[joined.length - 1];
+    const shift = 360 * Math.round((joint[0] - section[0][0]) / 360);
+    const startsOnJoint =
+      Math.abs(section[0][0] + shift - joint[0]) <= JOINT_TOLERANCE_DEGREES && Math.abs(section[0][1] - joint[1]) <= JOINT_TOLERANCE_DEGREES;
+    for (let index = startsOnJoint ? 1 : 0; index < section.length; index++) {
+      const point = section[index];
+      joined.push(shift === 0 ? point : [point[0] + shift, point[1]]);
+    }
+  }
+  return joined;
 }
 
 /** Douglas-Peucker reduced to a point budget: keeps the `maximumPoints` most significant points (endpoints always),

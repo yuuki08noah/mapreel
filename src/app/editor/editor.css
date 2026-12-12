@@ -2,7 +2,8 @@
 
 .editor {
   display: grid;
-  grid-template: 'top top' auto 'side stage' minmax(0, 1fr) / 360px minmax(0, 1fr);
+  /* Wide enough for a leg's controls on one line: both pickers with the automatic mode tag, two tools, a 5-digit distance. */
+  grid-template: 'top top' auto 'side stage' minmax(0, 1fr) / 376px minmax(0, 1fr);
   height: 100dvh;
   overflow: hidden;
 }
@@ -379,13 +380,16 @@
 /* The leg row carries the route "spine": a line that runs from one stop badge to the next. */
 .leg-row {
   position: relative;
+  padding: 0 var(--space-xs) 0 52px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+.leg-row__main {
   display: flex;
   align-items: center;
   gap: var(--space-2xs);
   height: 36px;
-  padding: 0 var(--space-xs) 0 52px;
-  border-radius: var(--radius-sm);
-  font-size: var(--text-sm);
 }
 
 .leg-row::before {
@@ -419,7 +423,7 @@
 
 .leg-row__distance {
   margin-left: auto;
-  padding-left: var(--space-xs);
+  padding-left: var(--space-2xs);
   color: var(--color-fg-muted);
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
@@ -450,11 +454,12 @@
   background: var(--color-surface-3);
 }
 
-.leg-row__draw {
+/* Narrow on the desktop sidebar, where two of them share the row with both pickers; wider on phones (below). */
+.leg-row__tool {
   flex: none;
   display: grid;
   place-items: center;
-  width: 28px;
+  width: 24px;
   height: 28px;
   padding: 0;
   border: 0;
@@ -464,33 +469,50 @@
   cursor: pointer;
 }
 
-.leg-row__draw:hover {
+.leg-row__tool:hover {
   background: var(--color-surface-3);
   color: var(--color-fg);
 }
 
-.leg-row__draw[aria-pressed='true'] {
+.leg-row__tool[aria-pressed='true'] {
   background: var(--color-accent-soft);
   color: var(--color-accent-hover);
 }
 
-/* A hand-drawn leg says so on a line of its own (the controls already fill the row) and its spine turns into pen strokes. */
-.leg-row[data-drawn] {
-  flex-wrap: wrap;
-  row-gap: var(--space-2xs);
-  height: auto;
-  padding-top: var(--space-xs);
-  padding-bottom: var(--space-sm);
+/* A hand-drawn leg or one with via points says so on a line of its own under the controls, which already fill theirs;
+   a hand-drawn leg's spine turns into pen strokes. */
+.leg-row[data-details] {
+  padding-bottom: var(--space-xs);
 }
 
 .leg-row[data-drawn]::before {
   background: repeating-linear-gradient(to bottom, var(--color-accent) 0 5px, transparent 5px 8px);
 }
 
-.leg-row__drawn {
+.leg-row__details {
   display: flex;
-  width: 100%;
+  align-items: center;
+  gap: var(--space-xs);
   padding-left: var(--space-sm);
+}
+
+.leg-row__reset {
+  height: 28px;
+  padding: 0 var(--space-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-fg-muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.leg-row__reset:hover {
+  background: var(--color-surface-3);
+  color: var(--color-fg);
 }
 
 .leg-row__badge {
@@ -513,7 +535,7 @@
   gap: var(--space-xs);
   min-width: 0;
   height: 28px;
-  padding: 0 var(--space-xs) 0 var(--space-sm);
+  padding: 0 var(--space-xs);
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -531,6 +553,17 @@
 .menu-picker > .ui-icon:last-child {
   color: var(--color-fg-faint);
   rotate: 90deg;
+}
+
+.menu-picker__hint {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-hover);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 
 .menu-picker__value {
@@ -778,8 +811,9 @@
   pointer-events: none;
 }
 
-/* Stats, logo and captions would sit on the map being drawn on. */
-.stage__frame[data-mode='draw'] .stage__overlay {
+/* Stats, logo and captions would sit on the map being drawn on, or on the larger map route editing shows. */
+.stage__frame[data-mode='draw'] .stage__overlay,
+.stage__frame[data-mode='route'] .stage__overlay {
   visibility: hidden;
 }
 
@@ -1109,6 +1143,187 @@
   text-anchor: middle;
 }
 
+/* Route editing: the leg's route highlighted, with grips 44px across. Only the grips and the line take the pointer;
+   touch-action sits on the root for the same reason as on the stop grips. */
+.route-edit {
+  pointer-events: none;
+  touch-action: none;
+}
+
+.route-edit__halo,
+.route-edit__casing,
+.route-edit__line,
+.route-edit__pending,
+.route-edit__hit {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.route-edit__halo {
+  stroke: var(--route-color);
+  stroke-width: 16;
+  opacity: 0.3;
+}
+
+.route-edit__casing {
+  stroke: var(--color-fg);
+  stroke-width: 7;
+}
+
+.route-edit__line {
+  stroke: var(--route-color);
+  stroke-width: 4;
+}
+
+.route-edit__pending {
+  stroke: var(--route-color);
+  stroke-width: 3;
+  stroke-dasharray: 6 6;
+}
+
+.route-edit__hit {
+  stroke: transparent;
+  stroke-width: 22;
+  pointer-events: stroke;
+  cursor: grab;
+}
+
+.route-edit__stop {
+  fill: var(--color-fg);
+  stroke: var(--color-surface);
+  stroke-width: 2.5;
+  pointer-events: none;
+}
+
+.route-edit__ghost {
+  fill: var(--color-surface);
+  stroke: var(--route-color);
+  stroke-width: 3;
+  pointer-events: none;
+}
+
+.route-edit__grip {
+  fill: transparent;
+  pointer-events: all;
+  cursor: pointer;
+}
+
+.route-edit__via .route-edit__grip {
+  cursor: grab;
+}
+
+.route-edit[data-dragging] .route-edit__hit,
+.route-edit[data-dragging] .route-edit__grip {
+  cursor: grabbing;
+}
+
+.route-edit__via-dot,
+.route-edit__insert-dot,
+.route-edit__remove-dot,
+.route-edit__glyph {
+  pointer-events: none;
+}
+
+.route-edit__via-dot {
+  fill: var(--color-fg);
+  stroke: var(--route-color);
+  stroke-width: 3;
+}
+
+.route-edit__via[data-selected] .route-edit__via-dot {
+  fill: var(--route-color);
+  stroke: var(--color-fg);
+}
+
+.route-edit__insert-dot {
+  fill: var(--color-surface);
+  stroke: var(--color-fg);
+  stroke-width: 1.5;
+}
+
+.route-edit__remove-dot {
+  fill: var(--color-danger);
+  stroke: var(--color-fg);
+  stroke-width: 1.5;
+}
+
+.route-edit__glyph {
+  fill: none;
+  stroke: var(--color-fg);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+/* Mid-drag only the point being dragged and its guide lines show; the grips stay, one of them holds the pointer. */
+.route-edit[data-dragging] .route-edit__insert > :not(.route-edit__grip),
+.route-edit[data-dragging] .route-edit__remove > :not(.route-edit__grip),
+.route-edit[data-dragging] .route-edit__ghost,
+.route-edit__via[data-dragged] .route-edit__via-dot {
+  visibility: hidden;
+}
+
+.route-edit__preview line {
+  stroke: var(--color-fg);
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
+  stroke-linecap: round;
+  opacity: 0.85;
+}
+
+.route-edit__preview circle {
+  fill: var(--route-color);
+  stroke: var(--color-fg);
+  stroke-width: 3;
+}
+
+/* Above the stage tools, so a stop under it never takes a press meant for Done. */
+.route-edit-bar {
+  position: absolute;
+  z-index: 1;
+  top: var(--space-sm);
+  right: var(--space-sm);
+  left: var(--space-sm);
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  pointer-events: none;
+}
+
+.route-edit-bar > * {
+  flex: none;
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+}
+
+.route-edit-bar__status {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+  height: var(--ui-control-height);
+  margin-right: auto;
+  padding: 0 var(--space-md);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface);
+  color: var(--color-fg);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+.route-edit-bar__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .route-edit-bar {
+    --ui-control-height: 44px;
+  }
+}
+
 .draw-bar {
   flex: none;
   display: flex;
@@ -1157,7 +1372,8 @@
   flex: none;
 }
 
-.sidebar__grip {
+.sidebar__grip,
+.sheet-restore {
   display: none;
 }
 
@@ -1166,7 +1382,7 @@
   .editor {
     grid-template: 'top' auto 'stage' minmax(0, 1fr) 'side' auto / minmax(0, 1fr);
     /* Grip and tab row stay in sight. */
-    --sheet-peek: calc(69px + env(safe-area-inset-bottom));
+    --sheet-peek: calc(89px + env(safe-area-inset-bottom));
     /* The stage at full width, but never more than 44% of the screen: the default leaves the rest to the sheet. */
     --sheet-half: max(100dvh - 96px - min(100vw / var(--film-ratio), 44dvh), 30dvh);
     /* Fully open leaves a strip of map and the transport above the sheet. */
@@ -1254,11 +1470,12 @@
     touch-action: none;
   }
 
+  /* As tall as a fingertip, so the sheet is easy to catch and to tap open or shut. */
   .sidebar__grip {
     display: grid;
     place-items: center;
     width: 100%;
-    height: 24px;
+    height: 44px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -1283,10 +1500,43 @@
     padding: 0 var(--space-xs);
   }
 
+  .leg-row__tool {
+    width: 32px;
+    height: 32px;
+  }
+
   /* Hidden only once the sheet has finished closing, and out of the tab order while it is closed. */
   .sidebar[data-sheet='collapsed'] .sidebar__body {
     visibility: hidden;
     transition: visibility 0s var(--dur-med);
+  }
+
+  /* Floats over the bottom of the map, just above the transport (48px in this layout). */
+  .sheet-restore {
+    position: relative;
+    z-index: 3;
+    grid-area: stage;
+    align-self: end;
+    justify-self: center;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-xs);
+    height: 44px;
+    margin-bottom: calc(48px + var(--space-sm));
+    padding: 0 var(--space-lg) 0 var(--space-md);
+    border: var(--rule);
+    border-radius: var(--radius-pill);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-pop);
+    color: var(--color-fg);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .sheet-restore__icon {
+    transform: rotate(-90deg);
   }
 }
 

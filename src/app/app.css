@@ -7,6 +7,8 @@
 html {
   height: 100%;
   -webkit-text-size-adjust: 100%;
+  /* An editor, not a page: pinch-zooming the whole page leaves the map covering the screen with no way back. */
+  touch-action: pan-x pan-y;
 }
 
 body {

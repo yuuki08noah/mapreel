@@ -112,6 +112,42 @@ describe('searchLocalPlaces', () => {
     expect(names('인천공항')[0]).toBe('인천국제공항 (ICN)');
   });
 
+  it('marks airports and passenger ports as hubs', () => {
+    expect(searchInKorean('부산항')[0]).toMatchObject({ name: '부산항국제여객터미널', label: '부산항국제여객터미널 · 대한민국', countryCode: 'KR', kind: 'port', hub: 'port', source: 'local' });
+    expect(searchLocalPlaces('busan port')[0]).toMatchObject({ name: 'Busan International Ferry Terminal', label: 'Busan International Ferry Terminal · South Korea', hub: 'port' });
+    const [jejuPort] = searchInKorean('제주항');
+    expect(jejuPort).toMatchObject({ name: '제주항', hub: 'port' });
+    // On the quay, not in the middle of the city.
+    expect(jejuPort.lngLat[1]).toBeGreaterThan(searchInKorean('제주')[0].lngLat[1]);
+    expect(searchInKorean('인천공항')[0]).toMatchObject({ name: '인천국제공항 (ICN)', kind: 'airport', hub: 'airport' });
+    expect(searchLocalPlaces('icn')[0]).toMatchObject({ kind: 'airport', hub: 'airport' });
+    expect(searchInKorean('부산')[0]).toMatchObject({ name: '부산', kind: 'city', hub: undefined });
+    expect(searchInKorean('이즈하라항')[0].label).toBe('이즈하라항 · 쓰시마, 일본');
+  });
+
+  it('lists ports after the cities they are named after unless the query names a port', () => {
+    expect(names('제주').slice(0, 3)).toEqual(['제주', '제주국제공항 (CJU)', '제주항']);
+    expect(searchLocalPlaces('dover').map((place) => [place.name, place.hub])).toEqual([['Dover', undefined], ['Dover', undefined], ['Port of Dover', 'port']]);
+    expect(searchLocalPlaces('por')[0]).toMatchObject({ name: 'Portugal', hub: undefined });
+    expect(searchLocalPlaces('port')[0].hub).toBe('port');
+    // 포항 is a city: the ports with 포항 inside their name stay out.
+    expect(names('포항')).not.toContain('후포항');
+    expect(names('여객터미널')).toContain('부산항국제여객터미널');
+  });
+
+  it('matches several words in any order when each starts a word of the place, after names that start with the whole query', () => {
+    for (const query of ['jeju airport', 'airport jeju', 'jeju a']) {
+      expect(searchLocalPlaces(query)[0]).toMatchObject({ name: 'Jeju International Airport (CJU)', hub: 'airport' });
+    }
+    expect(names('제주 공항')[0]).toBe('제주국제공항 (CJU)');
+    expect(names('공항 제주')[0]).toBe('제주국제공항 (CJU)');
+    expect(searchLocalPlaces('busan ferry').map((place) => place.name)).toEqual(['Busan Coastal Ferry Terminal', 'Busan International Ferry Terminal']);
+    expect(searchLocalPlaces('incheon port').map((place) => place.name)).toEqual(['Incheon Coastal Ferry Terminal', 'Incheon International Ferry Terminal']);
+    expect(searchLocalPlaces('york new')[0].name).toBe('New York City');
+    expect(searchLocalPlaces('osaka international').map((place) => place.name)).toEqual(['Osaka International Airport (ITM)', 'Osaka Port International Ferry Terminal']);
+    expect(searchLocalPlaces('jeju zzz')).toEqual([]);
+  });
+
   it('ranks exact names first, then name prefixes, word prefixes and substrings, each by prominence', () => {
     const fromSeo = names('서', 50);
     expect(fromSeo[0]).toBe('서울');
@@ -170,7 +206,7 @@ describe('searchLocalPlaces', () => {
 
   it('answers a keystroke well within 2 ms', () => {
     const queries: string[] = [];
-    for (const first of ['서', '도ㅋ', '오사', 'ㅅ', 'ㄷㅋ', 's', 'sa', 'san f', 'new', '파', '다납', '국제공항', 'qwertyuiop', '가나다라마바사']) {
+    for (const first of ['서', '도ㅋ', '오사', 'ㅅ', 'ㄷㅋ', 's', 'sa', 'san f', 'new', '파', '다납', '국제공항', 'qwertyuiop', '가나다라마바사', 'jeju airport', '제주 공항', 'a b c', 'ㅅ ㅇ']) {
       for (let length = 1; length <= first.length; length++) queries.push(first.slice(0, length));
     }
     for (const query of queries) searchLocalPlaces(query);

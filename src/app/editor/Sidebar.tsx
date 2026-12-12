@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useRef, useState, type ComponentType, type K
 import { useMessages } from '../../i18n';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { useEditor, type Tab } from '../store';
+import { Icon } from '../ui';
 import { editorMessages } from './messages';
 import { RoutePanel } from './RoutePanel';
 
@@ -60,7 +61,13 @@ export function Sidebar() {
   const t = useMessages(editorMessages);
   const tab = useEditor((state) => state.tab);
   const Panel = PANELS[tab];
+  const routeEditing = useEditor((state) => state.routeEditLegId !== null);
   const [sheet, setSheet] = useState<Sheet>('half');
+  /** While a route is edited the sheet makes room for the map; opened again, it stays open until editing ends.
+   *  The sheet as it was comes back afterwards. */
+  const [routeEditSheet, setRouteEditSheet] = useState<Sheet>('collapsed');
+  const shown = routeEditing ? routeEditSheet : sheet;
+  const changeSheet = routeEditing ? setRouteEditSheet : setSheet;
   const sidebarRef = useRef<HTMLElement>(null);
   const sheetDrag = useRef<SheetDrag | null>(null);
   const dragEndedAt = useRef(-Infinity);
@@ -72,9 +79,15 @@ export function Sidebar() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  useEffect(() => {
+    if (!routeEditing) setRouteEditSheet('collapsed');
+  }, [routeEditing]);
+
   // A tab chosen from elsewhere (the export button, a stop pressed on the map) has to be visible.
   useEffect(() => {
-    setSheet((current) => (current === 'collapsed' ? 'half' : current));
+    const open = (current: Sheet): Sheet => (current === 'collapsed' ? 'half' : current);
+    if (useEditor.getState().routeEditLegId !== null) setRouteEditSheet(open);
+    else setSheet(open);
   }, [tab]);
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -107,7 +120,7 @@ export function Sidebar() {
         sidebar.dataset.sheet = candidate;
         heights[candidate] = sidebar.offsetHeight;
       }
-      sidebar.dataset.sheet = sheet;
+      sidebar.dataset.sheet = shown;
       drag.heights = heights;
     }
     const elapsed = event.timeStamp - drag.lastTime;
@@ -133,7 +146,7 @@ export function Sidebar() {
     else for (const candidate of SHEETS) if (Math.abs(heights[candidate] - height) < Math.abs(heights[target] - height)) target = candidate;
     sidebar.removeAttribute('data-dragging');
     sidebar.style.height = '';
-    setSheet(target);
+    changeSheet(target);
   };
 
   const onHeadClickCapture = (event: MouseEvent<HTMLDivElement>) => {
@@ -143,51 +156,60 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="sidebar" ref={sidebarRef} data-sheet={sheet}>
-      <div
-        className="sidebar__head"
-        onPointerDown={onHeadPointerDown}
-        onPointerMove={onHeadPointerMove}
-        onPointerUp={endHeadDrag}
-        onPointerCancel={endHeadDrag}
-        onClickCapture={onHeadClickCapture}
-      >
-        <button
-          type="button"
-          className="sidebar__grip"
-          aria-label={sheet === 'collapsed' ? t.showEditMenu : t.hideEditMenu}
-          aria-expanded={sheet !== 'collapsed'}
-          aria-controls="editor-tabpanel"
-          onClick={() => setSheet(sheet === 'collapsed' ? 'half' : 'collapsed')}
-        />
-        <div className="sidebar__tabs" role="tablist" aria-label={t.editMenu} onKeyDown={onTabKeyDown}>
-          {TABS.map((id) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              id={`editor-tab-${id}`}
-              className="sidebar__tab"
-              aria-selected={id === tab}
-              aria-controls="editor-tabpanel"
-              tabIndex={id === tab ? 0 : -1}
-              onClick={() => {
-                useEditor.getState().setTab(id);
-                if (sheet === 'collapsed') setSheet('half');
-              }}
-            >
-              {t.tabs[id]}
-            </button>
-          ))}
+    <>
+      <aside className="sidebar" ref={sidebarRef} data-sheet={shown}>
+        <div
+          className="sidebar__head"
+          onPointerDown={onHeadPointerDown}
+          onPointerMove={onHeadPointerMove}
+          onPointerUp={endHeadDrag}
+          onPointerCancel={endHeadDrag}
+          onClickCapture={onHeadClickCapture}
+        >
+          <button
+            type="button"
+            className="sidebar__grip"
+            aria-label={shown === 'collapsed' ? t.showEditMenu : t.hideEditMenu}
+            aria-expanded={shown !== 'collapsed'}
+            aria-controls="editor-tabpanel"
+            onClick={() => changeSheet(shown === 'collapsed' ? 'half' : 'collapsed')}
+          />
+          <div className="sidebar__tabs" role="tablist" aria-label={t.editMenu} onKeyDown={onTabKeyDown}>
+            {TABS.map((id) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`editor-tab-${id}`}
+                className="sidebar__tab"
+                aria-selected={id === tab}
+                aria-controls="editor-tabpanel"
+                tabIndex={id === tab ? 0 : -1}
+                onClick={() => {
+                  useEditor.getState().setTab(id);
+                  if (shown === 'collapsed') changeSheet('half');
+                }}
+              >
+                {t.tabs[id]}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <div className="sidebar__body" role="tabpanel" id="editor-tabpanel" aria-labelledby={`editor-tab-${tab}`}>
-        <ErrorBoundary key={tab} fallback={<PanelFailure />}>
-          <Suspense fallback={null}>
-            <Panel />
-          </Suspense>
-        </ErrorBoundary>
-      </div>
-    </aside>
+        <div className="sidebar__body" role="tabpanel" id="editor-tabpanel" aria-labelledby={`editor-tab-${tab}`}>
+          <ErrorBoundary key={tab} fallback={<PanelFailure />}>
+            <Suspense fallback={null}>
+              <Panel />
+            </Suspense>
+          </ErrorBoundary>
+        </div>
+      </aside>
+      {/* Over the bottom of the map: a closed sheet, or one that made room for route editing, is always one tap away. */}
+      {shown === 'collapsed' ? (
+        <button type="button" className="sheet-restore" title={t.showEditMenu} aria-controls="editor-tabpanel" aria-expanded={false} onClick={() => changeSheet('half')}>
+          <Icon name="chevron" size={16} className="sheet-restore__icon" />
+          {t.editMenu}
+        </button>
+      ) : null}
+    </>
   );
 }

@@ -4,7 +4,7 @@ import type { Film, Leg, LngLat, PhotoRecord, Stop, TravelMode } from '../core/t
 import { setLanguage } from '../i18n';
 import type { Place } from '../services/geocode';
 import { flightArcPath, greatCirclePath } from '../services/geometry';
-import { directPath, routeLeg } from '../services/routing';
+import { directPath, routeLeg, type RoutedLeg } from '../services/routing';
 import { deletePhotos, saveFilm, savePhotos } from '../storage/db';
 import { editorSession, recoverDrafts, routeName, routeSearchLabel, saveNow, straightLegCount, useEditor, whenSaved } from './store';
 
@@ -22,15 +22,16 @@ vi.mock('../storage/db', () => ({
 interface RouteRequest {
   mode: TravelMode;
   signal: AbortSignal;
-  resolve: (result: { geometry: LngLat[]; fallback: boolean }) => void;
+  via: readonly LngLat[] | undefined;
+  resolve: (result: RoutedLeg) => void;
 }
 
 const requests: RouteRequest[] = [];
 let testIndex = 0;
 
-/** Places far enough apart to be flights, shifted per test so the store's session route cache never answers for another test. */
-function place(name: string, longitude: number, latitude: number): Place {
-  return { name, label: name, lngLat: [longitude + testIndex * 0.001, latitude] };
+/** Places shifted per test so the store's session route cache never answers for another test. */
+function place(name: string, longitude: number, latitude: number, hub?: Place['hub']): Place {
+  return { name, label: name, lngLat: [longitude + testIndex * 0.001, latitude], hub };
 }
 
 const seoul = () => place('서울', 126.98, 37.57);
@@ -38,6 +39,7 @@ const tokyo = () => place('도쿄', 139.76, 35.68);
 const paris = () => place('파리', 2.35, 48.86);
 
 const film = (): Film => useEditor.getState().film as Film;
+const lastRequest = () => requests.at(-1) as RouteRequest;
 const flushPromises = () => vi.advanceTimersByTimeAsync(0);
 const photo = (id: string): PhotoRecord => ({ id, blob: new Blob(), thumb: new Blob(), width: 4, height: 3, name: `${id}.jpg` });
 
@@ -45,8 +47,8 @@ async function storeFilm(saved: Film): Promise<void> {
   storedFilms.set(saved.id, saved);
 }
 
-async function answer(request: RouteRequest, geometry: LngLat[], fallback = false): Promise<void> {
-  request.resolve({ geometry, fallback });
+async function answer(request: RouteRequest, geometry: LngLat[], fallback = false, substitute?: RoutedLeg['substitute']): Promise<void> {
+  request.resolve(substitute ? { geometry, fallback, substitute } : { geometry, fallback });
   await flushPromises();
 }
 
@@ -76,10 +78,10 @@ beforeEach(async () => {
   testIndex++;
   requests.length = 0;
   vi.mocked(routeLeg).mockImplementation(
-    (_from, _to, mode, signal) =>
+    (_from, _to, mode, signal, via) =>
       new Promise((resolve, reject) => {
         const abortSignal = signal as AbortSignal;
-        requests.push({ mode, signal: abortSignal, resolve });
+        requests.push({ mode, signal: abortSignal, via, resolve });
         abortSignal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       }),
   );
@@ -168,13 +170,13 @@ describe('hand-drawn legs', () => {
     addPlace(seoul());
     addPlace(tokyo());
     const [from, to] = film().stops.map((stop) => stop.lngLat);
-    const [flight] = requests;
+    const [routing] = requests;
 
     drawLeg(0, [[133, 38]]);
 
-    expect(flight.signal.aborted).toBe(true);
-    expect(film().legs[0]).toMatchObject({ drawn: true, mode: 'flight', vehicle: 'plane', status: 'ok', geometry: [from, [133, 38], to] });
-    await answer(flight, [[1, 1], [2, 2]]);
+    expect(routing.signal.aborted).toBe(true);
+    expect(film().legs[0]).toMatchObject({ drawn: true, mode: 'train', vehicle: 'train', status: 'ok', geometry: [from, [133, 38], to] });
+    await answer(routing, [[1, 1], [2, 2]]);
     expect(film().legs[0].geometry).toEqual([from, [133, 38], to]);
 
     updateStop(1, { lngLat: [140.5, 36] });
@@ -195,10 +197,10 @@ describe('hand-drawn legs', () => {
     drawLeg(0, [[133, 38]]);
     const drawn = film().legs[0];
 
-    updateLeg(0, { mode: 'flight' });
+    updateLeg(0, { mode: 'train' });
     updateLeg(0, { vehicle: 'balloon' });
 
-    expect(film().legs[0]).toMatchObject({ drawn: true, mode: 'flight', vehicle: 'balloon', geometry: drawn.geometry });
+    expect(film().legs[0]).toMatchObject({ drawn: true, mode: 'train', vehicle: 'balloon', geometry: drawn.geometry });
     expect(requests).toHaveLength(1);
 
     updateLeg(0, { mode: 'sea' });
@@ -225,11 +227,11 @@ describe('hand-drawn legs', () => {
     expect(film().legs[0].geometry).toHaveLength(4);
 
     undo();
-    expect(film().legs[0]).toMatchObject({ mode: 'flight', status: 'ok', geometry: routed });
+    expect(film().legs[0]).toMatchObject({ mode: 'train', status: 'ok', geometry: routed });
     expect(film().legs[0].drawn).toBeUndefined();
     expect(film().stops).toHaveLength(2);
     redo();
-    expect(film().legs[0]).toMatchObject({ drawn: true, mode: 'flight' });
+    expect(film().legs[0]).toMatchObject({ drawn: true, mode: 'train' });
   });
 
   it('leaves drawing mode when the leg being drawn goes away', () => {
@@ -241,6 +243,232 @@ describe('hand-drawn legs', () => {
     removeStop(1);
 
     expect(useEditor.getState().drawingLegId).toBeNull();
+  });
+});
+
+describe('automatic travel mode', () => {
+  const gimpoAirport = () => place('김포공항', 126.79, 37.56, 'airport');
+  const jejuAirport = () => place('제주공항', 126.49, 33.51, 'airport');
+  const jejuPort = () => place('제주항', 126.53, 33.52, 'port');
+  const udoPort = () => place('우도항', 126.95, 33.5, 'port');
+  const busanPort = () => place('부산항', 129.04, 35.1, 'port');
+  const busan = () => place('부산', 129.08, 35.18);
+  const jeju = () => place('제주', 126.53, 33.5);
+  const seogwipo = () => place('서귀포', 126.56, 33.25);
+  const bangkok = () => place('방콕', 100.5, 13.75);
+
+  it('flies between airports and sails between ports; otherwise takes the train, or flies past 1200 km', () => {
+    const { addPlace } = useEditor.getState();
+    for (const added of [gimpoAirport(), jejuAirport(), jejuPort(), busanPort(), busan(), bangkok()]) addPlace(added);
+
+    expect(film().stops.map((stop) => stop.hub)).toEqual(['airport', 'airport', 'port', 'port', undefined, undefined]);
+    expect(film().legs.map((leg) => [leg.mode, leg.vehicle, leg.modeAuto])).toEqual([
+      ['flight', 'plane', true],
+      ['train', 'train', true],
+      ['sea', 'boat', true],
+      ['train', 'train', true],
+      ['flight', 'plane', true],
+    ]);
+  });
+
+  it('picks the mode for the new pair a reorder makes and leaves the mode the user chose', () => {
+    const { addPlace, updateLeg, moveStop } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(busan());
+    addPlace(bangkok());
+    updateLeg(0, { mode: 'bus' });
+    expect(film().legs[0]).toMatchObject({ mode: 'bus', vehicle: 'bus' });
+    expect(film().legs[0].modeAuto).toBeUndefined();
+
+    moveStop(2, 0);
+
+    expect(film().legs.map((leg) => [leg.mode, leg.modeAuto])).toEqual([
+      ['flight', true],
+      ['bus', undefined],
+    ]);
+  });
+
+  it('takes a train with no railway by road on the route it got, with no second request and no undo step', async () => {
+    const { addPlace, undo, redo } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(busan());
+    const road: LngLat[] = [[126.98, 37.57], [128, 36.5], [129.08, 35.18]];
+
+    await answer(requests[0], road, false, 'road');
+
+    expect(film().legs[0]).toMatchObject({ mode: 'drive', vehicle: 'car', modeAuto: true, status: 'ok', geometry: road });
+    expect(requests).toHaveLength(1);
+    undo();
+    expect(film().legs).toHaveLength(0);
+    redo();
+    expect(film().legs[0]).toMatchObject({ mode: 'drive', geometry: road });
+  });
+
+  it('flies a train or boat left with only a straight line, unless the hop is under 80 km', async () => {
+    const { addPlace } = useEditor.getState();
+    for (const added of [seoul(), jeju(), seogwipo(), busanPort(), jejuPort(), udoPort()]) addPlace(added);
+    const lngLats = film().stops.map((stop) => stop.lngLat);
+    const straight = (index: number): LngLat[] => [lngLats[index], lngLats[index + 1]];
+    const routed: LngLat[] = [lngLats[2], [127.5, 34.5], lngLats[3]];
+
+    // Three requests run at a time, in leg order: each answer lets the next leg's request start.
+    await answer(requests[0], straight(0), true, 'direct');
+    await answer(requests[1], straight(1), true, 'direct');
+    await answer(requests[2], routed);
+    await answer(requests[3], straight(3), true, 'direct');
+    await answer(requests[4], straight(4), true, 'direct');
+
+    const [seoulToJeju, jejuToSeogwipo, , busanToJejuPort, jejuToUdo] = film().legs;
+    expect(seoulToJeju).toMatchObject({ mode: 'flight', vehicle: 'plane', modeAuto: true, geometry: directPath(lngLats[0], lngLats[1], 'flight') });
+    expect(seoulToJeju.fallback).toBeUndefined();
+    expect(jejuToSeogwipo).toMatchObject({ mode: 'line', vehicle: 'none', geometry: straight(1) });
+    expect(busanToJejuPort).toMatchObject({ mode: 'flight', geometry: directPath(lngLats[3], lngLats[4], 'flight') });
+    expect(jejuToUdo).toMatchObject({ mode: 'sea', fallback: true });
+    expect(straightLegCount(film())).toBe(1);
+  });
+
+  it('keeps a mode the user chose even when it finds no way of its own', async () => {
+    const { addPlace, updateLeg } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(jeju());
+    updateLeg(0, { mode: 'drive' });
+    updateLeg(0, { mode: 'train' });
+
+    await answer(lastRequest(), film().stops.map((stop) => stop.lngLat), true, 'direct');
+
+    expect(film().legs[0]).toMatchObject({ mode: 'train', fallback: true });
+    expect(film().legs[0].modeAuto).toBeUndefined();
+  });
+
+  it('picks the mode again when a stop of an automatic leg moves', () => {
+    const { addPlace, updateStop } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(busan());
+
+    updateStop(1, { lngLat: bangkok().lngLat });
+
+    expect(film().legs[0]).toMatchObject({ mode: 'flight', vehicle: 'plane', modeAuto: true, status: 'pending' });
+    expect(lastRequest().mode).toBe('flight');
+  });
+});
+
+describe('via points', () => {
+  it('routes the leg through its via points again after each add, move and remove, one undo step each', async () => {
+    const { addPlace, addVia, moveVia, removeVia, undo, redo } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]]);
+
+    addVia(0, 0, [133, 38]);
+    expect(film().legs[0]).toMatchObject({ via: [[133, 38]], status: 'pending', geometry: [] });
+    expect(lastRequest().via).toEqual([[133, 38]]);
+    const throughVia: LngLat[] = [[126.98, 37.57], [133, 38], [139.76, 35.68]];
+    await answer(lastRequest(), throughVia);
+    expect(film().legs[0]).toMatchObject({ status: 'ok', geometry: throughVia });
+
+    moveVia(0, 0, [134, 39]);
+    const moving = lastRequest();
+    expect(moving.via).toEqual([[134, 39]]);
+    addVia(0, 1, [136, 37]);
+    expect(moving.signal.aborted).toBe(true);
+    expect(lastRequest().via).toEqual([[134, 39], [136, 37]]);
+    removeVia(0, 0);
+    expect(film().legs[0].via).toEqual([[136, 37]]);
+    expect(lastRequest().via).toEqual([[136, 37]]);
+
+    undo();
+    expect(film().legs[0].via).toEqual([[134, 39], [136, 37]]);
+    undo();
+    expect(film().legs[0].via).toEqual([[134, 39]]);
+    undo();
+    expect(film().legs[0]).toMatchObject({ via: [[133, 38]], status: 'ok', geometry: throughVia });
+    undo();
+    expect(film().legs[0].via).toBeUndefined();
+    redo();
+    expect(film().legs[0].via).toEqual([[133, 38]]);
+  });
+
+  it('keeps the via points when the mode changes or a stop moves, and after the film is reopened', async () => {
+    const { addPlace, addVia, updateLeg, updateStop } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    addVia(0, 0, [133, 38]);
+
+    updateLeg(0, { mode: 'sea' });
+    expect(film().legs[0]).toMatchObject({ mode: 'sea', via: [[133, 38]], status: 'pending' });
+    expect(lastRequest()).toMatchObject({ mode: 'sea', via: [[133, 38]] });
+
+    updateStop(1, { lngLat: [140.5, 36] });
+    expect(film().legs[0]).toMatchObject({ via: [[133, 38]], status: 'pending' });
+    expect(lastRequest()).toMatchObject({ mode: 'sea', via: [[133, 38]] });
+    await answer(lastRequest(), [[126.98, 37.57], [133, 38], [140.5, 36]]);
+
+    const filmId = film().id;
+    useEditor.getState().closeFilm();
+    await useEditor.getState().openFilm(filmId);
+    expect(film().legs[0]).toMatchObject({ mode: 'sea', via: [[133, 38]], status: 'ok' });
+  });
+
+  it('turns a hand-drawn leg back into a route when its route is edited, which undo takes back', () => {
+    const { addPlace, drawLeg, startRouteEditing, addVia, undo } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    drawLeg(0, [[133, 38]]);
+    const drawn = film().legs[0];
+    const requestCount = requests.length;
+
+    startRouteEditing(0);
+    expect(useEditor.getState().routeEditLegId).toBe(drawn.id);
+    expect(film().legs[0]).toMatchObject({ status: 'pending', geometry: [] });
+    expect(film().legs[0].drawn).toBeUndefined();
+    expect(requests).toHaveLength(requestCount + 1);
+    expect(lastRequest().via).toBeUndefined();
+
+    undo();
+    expect(film().legs[0]).toEqual(drawn);
+    expect(useEditor.getState().routeEditLegId).toBe(drawn.id);
+
+    addVia(0, 0, [135, 36]);
+    expect(film().legs[0]).toMatchObject({ via: [[135, 36]], status: 'pending' });
+    expect(film().legs[0].drawn).toBeUndefined();
+    expect(lastRequest().via).toEqual([[135, 36]]);
+  });
+
+  it('resets the route to the automatic one as one undo step, served from the routes already found', async () => {
+    const { addPlace, addVia, resetRoute, undo } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    const automatic: LngLat[] = [[126.98, 37.57], [139.76, 35.68]];
+    await answer(requests[0], automatic);
+    addVia(0, 0, [133, 38]);
+    const requestCount = requests.length;
+
+    resetRoute(0);
+
+    expect(film().legs[0]).toMatchObject({ status: 'ok', geometry: automatic });
+    expect(film().legs[0].via).toBeUndefined();
+    expect(requests).toHaveLength(requestCount);
+    undo();
+    expect(film().legs[0].via).toEqual([[133, 38]]);
+  });
+
+  it('leaves route editing when its leg goes away or the film plays', async () => {
+    const { addPlace, startRouteEditing, removeStop, setPlaying, undo } = useEditor.getState();
+    addPlace(seoul());
+    addPlace(tokyo());
+    addPlace(paris());
+    startRouteEditing(1);
+    expect(useEditor.getState()).toMatchObject({ routeEditLegId: film().legs[1].id, selection: { kind: 'leg', index: 1 } });
+
+    removeStop(2);
+    expect(useEditor.getState().routeEditLegId).toBeNull();
+    undo();
+
+    startRouteEditing(0);
+    await answer(requests[0], [[126.98, 37.57], [139.76, 35.68]]);
+    await answer(lastRequest(), [[139.76, 35.68], [2.35, 48.86]]);
+    setPlaying(true);
+    expect(useEditor.getState()).toMatchObject({ playing: true, routeEditLegId: null });
   });
 });
 

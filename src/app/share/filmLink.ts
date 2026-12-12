@@ -1,5 +1,5 @@
 // A film's route packed into a URL fragment: the backup that survives the browser's storage being wiped.
-// Carries stops, legs (hand-drawn paths included) and settings. Photos, the logo and music stay behind.
+// Carries stops, legs (hand-drawn paths and via points included) and settings. Photos, the logo and music stay behind.
 import { DEFAULT_SETTINGS, DEFAULT_VEHICLE, guessMode, uid, untitledFilmName } from '../../core/defaults';
 import { clamp } from '../../core/geo';
 import type { Film, FilmSettings, Leg, LngLat, Stop, TravelMode, Vehicle } from '../../core/types';
@@ -20,6 +20,7 @@ const PLAIN = '0';
 /** Coordinates travel as integers of 1e-5 degrees, about one metre. */
 const COORDINATE_SCALE = 1e5;
 const MAX_DRAWN_POINTS = 200;
+const MAX_VIA_POINTS = 200;
 const MAX_STOPS = 500;
 const MAX_TEXT_LENGTH = 300;
 const MAX_SECONDS = 600;
@@ -50,6 +51,8 @@ interface LinkLeg {
   c?: 'follow' | 'overview';
   /** Hand-drawn path between the two stops: scaled longitude/latitude steps, each from the point before it. */
   g?: number[];
+  /** Via points the route passes through, as steps like `g`. */
+  r?: number[];
 }
 
 interface LinkFilm {
@@ -109,14 +112,13 @@ const scaled = (degrees: number): number => Math.round(degrees * COORDINATE_SCAL
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isFiniteNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
-/** Interior points of a drawn path as steps from `start`; the leg's stops are its ends and are not repeated. */
-function packPath(geometry: LngLat[], start: [number, number]): number[] {
-  const path = simplifyPath(geometry, MAX_DRAWN_POINTS);
+/** Points as scaled longitude/latitude steps, each from the point before it, the first from `start`. */
+function packSteps(points: readonly LngLat[], start: [number, number]): number[] {
   const steps: number[] = [];
   let [longitude, latitude] = start;
-  for (let index = 1; index < path.length - 1; index++) {
-    const nextLongitude = scaled(path[index][0]);
-    const nextLatitude = scaled(path[index][1]);
+  for (const point of points) {
+    const nextLongitude = scaled(point[0]);
+    const nextLatitude = scaled(point[1]);
     steps.push(nextLongitude - longitude, nextLatitude - latitude);
     longitude = nextLongitude;
     latitude = nextLatitude;
@@ -141,7 +143,9 @@ function packFilm(film: Film): LinkFilm {
     if (leg.duration !== null) packed.d = leg.duration;
     if (leg.zoom !== null) packed.z = leg.zoom;
     if (leg.camera !== 'auto') packed.c = leg.camera;
-    if (leg.drawn) packed.g = packPath(leg.geometry, stops[index].p);
+    // A drawn path's stops are its ends and are not repeated.
+    if (leg.drawn) packed.g = packSteps(simplifyPath(leg.geometry, MAX_DRAWN_POINTS).slice(1, -1), stops[index].p);
+    else if (leg.via) packed.r = packSteps(leg.via, stops[index].p);
     return packed;
   });
   const packed: LinkFilm = { v: FORMAT_VERSION, n: film.name, s: stops, l: legs };
@@ -174,19 +178,18 @@ function unpackStop(value: unknown): Stop {
   return stop;
 }
 
-/** The drawn path a link carries for a leg, or null when it carries none (or one that cannot be read): the leg is then routed. */
-function unpackPath(steps: unknown, from: LngLat, to: LngLat): LngLat[] | null {
-  if (!Array.isArray(steps) || steps.length % 2 !== 0 || steps.length > MAX_DRAWN_POINTS * 2 || !steps.every(isFiniteNumber)) return null;
-  const path: LngLat[] = [from];
-  let longitude = scaled(from[0]);
-  let latitude = scaled(from[1]);
+/** Points a link carries as steps from `start`, or null when it carries none (or ones that cannot be read). */
+function unpackSteps(steps: unknown, start: LngLat, maximumPoints: number): LngLat[] | null {
+  if (!Array.isArray(steps) || steps.length % 2 !== 0 || steps.length > maximumPoints * 2 || !steps.every(isFiniteNumber)) return null;
+  const points: LngLat[] = [];
+  let longitude = scaled(start[0]);
+  let latitude = scaled(start[1]);
   for (let index = 0; index < steps.length; index += 2) {
     longitude += steps[index];
     latitude += steps[index + 1];
-    path.push([longitude / COORDINATE_SCALE, latitude / COORDINATE_SCALE]);
+    points.push([longitude / COORDINATE_SCALE, latitude / COORDINATE_SCALE]);
   }
-  path.push(to);
-  return path;
+  return points;
 }
 
 function unpackLeg(value: unknown, from: Stop, to: Stop): Leg {
@@ -205,12 +208,16 @@ function unpackLeg(value: unknown, from: Stop, to: Stop): Leg {
     zoom: isFiniteNumber(packed.z) ? clamp(packed.z, 0, MAX_ZOOM) : null,
     camera: packed.c === 'follow' || packed.c === 'overview' ? packed.c : 'auto',
   };
-  const drawnPath = unpackPath(packed.g, from.lngLat, to.lngLat);
+  // Without a drawn path the leg is routed, through the via points the link carries.
+  const drawnPath = unpackSteps(packed.g, from.lngLat, MAX_DRAWN_POINTS);
   if (drawnPath) {
-    leg.geometry = drawnPath;
+    leg.geometry = [from.lngLat, ...drawnPath, to.lngLat];
     leg.status = 'ok';
     leg.drawn = true;
+    return leg;
   }
+  const via = unpackSteps(packed.r, from.lngLat, MAX_VIA_POINTS);
+  if (via && via.length > 0) leg.via = via;
   return leg;
 }
 

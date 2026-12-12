@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { preloadGazetteer, searchLocalPlaces } from './gazetteer';
-import { mergePlaces, reverseGeocode, searchPlaces, type Place } from './geocode';
+import { classifyHub, mergePlaces, reverseGeocode, searchPlaces, type Place } from './geocode';
 
 const fetchMock = vi.fn<typeof fetch>();
 // The Nominatim queue remembers when it last started a request: every test gets a later hour, so it starts idle.
@@ -317,6 +317,30 @@ describe('searchPlaces', () => {
     expect(onPartial).not.toHaveBeenCalled();
   });
 
+  it('marks the airports and ports among remote results by their tags and names', async () => {
+    answer({
+      photon: {
+        features: [
+          { properties: { osm_key: 'amenity', osm_value: 'ferry_terminal', type: 'house', name: '부산항국제여객터미널', city: '부산광역시', country: '대한민국', countrycode: 'KR' }, geometry: { coordinates: [129.049, 35.1175] } },
+          { properties: { osm_key: 'aeroway', osm_value: 'aerodrome', type: 'house', name: '김해국제공항', city: '부산광역시', country: '대한민국', countrycode: 'KR' }, geometry: { coordinates: [128.948, 35.179] } },
+          { properties: { osm_key: 'place', osm_value: 'suburb', type: 'district', name: '공항동', city: '서울특별시', country: '대한민국', countrycode: 'KR' }, geometry: { coordinates: [126.81, 37.56] } },
+        ],
+      },
+      nominatim: [
+        { lat: '33.5203', lon: '126.5361', name: '제주항', category: 'landuse', type: 'harbour', place_rank: 30, address: { country: '대한민국', country_code: 'kr' } },
+        { lat: '35.1', lon: '129.04', name: '부산 연안부두', category: 'building', type: 'yes', place_rank: 30, address: { country: '대한민국', country_code: 'kr' } },
+      ],
+    });
+    const places = await settled(searchPlaces('부산 항구'));
+    expect(Object.fromEntries(places.map((place) => [place.name, place.hub]))).toEqual({
+      부산항국제여객터미널: 'port',
+      김해국제공항: 'airport',
+      공항동: undefined,
+      제주항: 'port',
+      '부산 연안부두': 'port',
+    });
+  });
+
   it('rejects when the service fails', async () => {
     fetchMock.mockResolvedValue(new Response('busy', { status: 503 }));
     await expect(searchPlaces('Madrid')).rejects.toThrow(/503/);
@@ -380,6 +404,53 @@ describe('mergePlaces', () => {
   });
 });
 
+describe('classifyHub', () => {
+  it.each<[string, { key?: string; value?: string } | undefined, 'airport' | 'port' | undefined]>([
+    ['인천국제공항', undefined, 'airport'],
+    ['김포공항', undefined, 'airport'],
+    ['인천국제공항 제1여객터미널', undefined, 'airport'],
+    ['Incheon International Airport', undefined, 'airport'],
+    ['Aeroporto di Venezia Marco Polo', undefined, 'airport'],
+    ['成田国際空港', undefined, 'airport'],
+    ['Gimhae International', { key: 'aeroway', value: 'aerodrome' }, 'airport'],
+    ['Terminal 2', { key: 'aeroway', value: 'terminal' }, 'airport'],
+    ['부산항', undefined, 'port'],
+    ['부산항국제여객터미널', undefined, 'port'],
+    ['목포항 연안여객선터미널', undefined, 'port'],
+    ['인천 연안부두', undefined, 'port'],
+    ['Busan Port', undefined, 'port'],
+    ['Port of Dover', undefined, 'port'],
+    ['Sanur Harbour', undefined, 'port'],
+    ['Whitehall Ferry Terminal', undefined, 'port'],
+    ['博多港', undefined, 'port'],
+    ['Rassada Pier', { key: 'amenity', value: 'ferry_terminal' }, 'port'],
+    ['Gamcheon', { key: 'industrial', value: 'port' }, 'port'],
+    ['Jeju Harbor', { key: 'harbour', value: 'yes' }, 'port'],
+    ['Ferry to Sylt', { key: 'seamark:type', value: 'ferry_route' }, 'port'],
+    ['항주', undefined, undefined],
+    ['공항동', undefined, undefined],
+    ['포항', undefined, undefined],
+    ['제주항공', undefined, undefined],
+    ['김포공항역', undefined, undefined],
+    ['공항버스터미널', undefined, undefined],
+    ['香港', undefined, undefined],
+    ['Portland', undefined, undefined],
+    ['Porto', undefined, undefined],
+    ['Newport', undefined, undefined],
+    ['Port Louis', undefined, undefined],
+    ['Port of Spain', { key: 'place', value: 'city' }, undefined],
+    ['Coffs Harbour', { key: 'place', value: 'town' }, undefined],
+    ['Incheon International Airport Terminal 1 Station', undefined, undefined],
+    ['Heathrow Airport Hotel', undefined, undefined],
+    ['Sydney Harbour Bridge', undefined, undefined],
+    ['Airport', { key: 'highway', value: 'bus_stop' }, undefined],
+    ['Seoul Air Base', { key: 'aeroway', value: 'aerodrome' }, undefined],
+    ['', undefined, undefined],
+  ])('%s %o → %s', (name, tags, hub) => {
+    expect(classifyHub(name, tags)).toBe(hub);
+  });
+});
+
 describe('reverseGeocode', () => {
   it('asks Nominatim at city level in the requested language and reports the queried coordinate', async () => {
     fetchMock.mockResolvedValue(json(NOMINATIM_REVERSE));
@@ -416,5 +487,10 @@ describe('reverseGeocode', () => {
     fetchMock.mockResolvedValue(json({ error: 'Unable to geocode' }));
     expect(await settled(reverseGeocode([190, 30]))).toBeNull();
     expect(requestedUrl(0).searchParams.get('lon')).toBe('-170.00000');
+  });
+
+  it('says when the place it names is an airport or a port', async () => {
+    fetchMock.mockResolvedValue(json({ lat: '35.1175', lon: '129.049', category: 'amenity', type: 'ferry_terminal', addresstype: 'amenity', name: '부산항국제여객터미널', address: { city: '부산광역시', country: '대한민국', country_code: 'kr' } }));
+    expect(await settled(reverseGeocode([129.049, 35.1175], { lang: 'ko' }))).toMatchObject({ name: '부산항국제여객터미널', hub: 'port' });
   });
 });

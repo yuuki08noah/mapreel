@@ -9,7 +9,7 @@ export interface GazetteerData {
   countryCodes: string[];
   /** Korean country names, parallel to `countryCodes`. */
   countryNames: string[];
-  /** One letter per place: c city, a airport, n country. */
+  /** One letter per place: c city, a airport, p port, n country. */
   kinds: string;
   /** Korean display name, then aliases, '|' separated; empty for a place without a Korean name. */
   korean: string;
@@ -44,7 +44,11 @@ const NAME_START = 1;
 /** Initial consonants of a Korean name ("ㄷㅋ" for 도쿄). */
 const INITIALS = 2;
 
-const KINDS: Record<string, string> = { c: 'city', a: 'airport', n: 'country' };
+const KINDS: Record<string, string> = { c: 'city', a: 'airport', p: 'port', n: 'country' };
+const HUBS: Record<string, Place['hub']> = { a: 'airport', p: 'port' };
+/** A query naming a port ("부산항", "부산 항", "busan port", "ferry", "여객터미널") wants ports before the cities they are named after.
+ *  Two syllables before 항 at least keep 포항 (a city) and 공항 out. */
+const PORT_QUERY = /(?<![\p{L}\p{N}])(?:ports?|harbou?rs?|ferry|ferries|pier|jetty|wharf|quay|terminal|항|항구)(?![\p{L}\p{N}])|[가-힣]{2}(?<!공)항구?(?![가-힣])|터미널|부두|선착장|여객선|페리/iu;
 const WORD_BREAK = /[\s\-–/]+/;
 const MAXIMUM_RESULTS = 50;
 /** Matches inside a name ("런던" in 이스트런던) are a long shot: a few of them, and only for a query with some substance. */
@@ -110,6 +114,8 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
   const haystackOffsets: number[] = [];
   const haystackPlaces: number[] = [];
 
+  /** The keys of place p are keys[placeFirstKeys[p]] up to keys[placeFirstKeys[p + 1]]. */
+  const placeFirstKeys = new Int32Array(placeCount + 1);
   let firstKeyOfPlace = 0;
   const addKey = (key: string, placeIndex: number, flags: number): void => {
     if (key === '') return;
@@ -145,6 +151,7 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
 
   for (let placeIndex = 0; placeIndex < placeCount; placeIndex++) {
     firstKeyOfPlace = keys.length;
+    placeFirstKeys[placeIndex] = firstKeyOfPlace;
     if (koreanNames[placeIndex] !== '') {
       for (const name of koreanNames[placeIndex].split('|')) {
         addName(name, placeIndex);
@@ -158,6 +165,7 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
     if (data.kinds[placeIndex] === 'n') countryPlaces.set(data.country[placeIndex], placeIndex);
   }
   haystackOffsets.push(haystack.length);
+  placeFirstKeys[placeCount] = keys.length;
 
   const countryNamer = new CountryNamer();
   const englishCountryNames = new Array<string | undefined>(data.countryCodes.length);
@@ -194,6 +202,7 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
         countryCode: data.countryCodes[countryIndex] || undefined,
         countryName,
         kind,
+        hub: HUBS[data.kinds[placeIndex]],
         source: 'local',
         importance: data.importance[placeIndex] / 10,
       };
@@ -241,26 +250,61 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
       chosen[chosenCount++] = placeIndex;
     };
 
+    // Ports rank below cities; a query naming a port takes a first pass over the ports alone, which puts them first in every tier.
+    const portsFirst = PORT_QUERY.test(query);
     const bucket = key.length === 1 ? bucketsByFirstCharacter.get(key) : bucketsByFirstTwoCharacters.get(key.slice(0, 2));
     if (bucket) {
       // A bucket holds exactly the keys with its one or two characters in front: only longer queries need comparing.
       const compare = key.length > 2;
-      for (let index = 0; index < bucket.length; index++) {
-        const keyIndex = bucket[index];
-        const candidate = keys[keyIndex];
-        if (compare && !candidate.startsWith(key)) continue;
-        const placeIndex = keyPlaces[keyIndex];
-        const flags = keyFlags[keyIndex];
-        if (flags === NAME_START && candidate.length === key.length) {
-          if (exactCount < limit && (exactCount === 0 || exact[exactCount - 1] !== placeIndex)) exact[exactCount++] = placeIndex;
-        } else if (flags & NAME_START) {
-          if (namePrefixCount < limit && (namePrefixCount === 0 || namePrefix[namePrefixCount - 1] !== placeIndex)) namePrefix[namePrefixCount++] = placeIndex;
-        } else if (wordPrefixCount < limit && (wordPrefixCount === 0 || wordPrefix[wordPrefixCount - 1] !== placeIndex)) wordPrefix[wordPrefixCount++] = placeIndex;
+      for (let pass = portsFirst ? 0 : 1; pass < 2; pass++) {
+        for (let index = 0; index < bucket.length; index++) {
+          const keyIndex = bucket[index];
+          const candidate = keys[keyIndex];
+          if (compare && !candidate.startsWith(key)) continue;
+          const placeIndex = keyPlaces[keyIndex];
+          if (portsFirst && (pass === 0) !== (data.kinds[placeIndex] === 'p')) continue;
+          const flags = keyFlags[keyIndex];
+          if (flags === NAME_START && candidate.length === key.length) {
+            if (exactCount < limit && (exactCount === 0 || exact[exactCount - 1] !== placeIndex)) exact[exactCount++] = placeIndex;
+          } else if (flags & NAME_START) {
+            if (namePrefixCount < limit && (namePrefixCount === 0 || namePrefix[namePrefixCount - 1] !== placeIndex)) namePrefix[namePrefixCount++] = placeIndex;
+          } else if (wordPrefixCount < limit && (wordPrefixCount === 0 || wordPrefix[wordPrefixCount - 1] !== placeIndex)) wordPrefix[wordPrefixCount++] = placeIndex;
+        }
       }
     }
     for (let index = 0; index < exactCount; index++) choose(exact[index]);
     for (let index = 0; index < namePrefixCount; index++) choose(namePrefix[index]);
     for (let index = 0; index < wordPrefixCount; index++) choose(wordPrefix[index]);
+
+    // Several words, each the start of a word of the place's names, in any order: "jeju airport", "busan ferry", "공항 제주".
+    // The longest word picks the bucket; every word is then looked for among that place's own keys.
+    const trimmed = query.trim();
+    if (chosenCount < limit && WORD_BREAK.test(trimmed)) {
+      const tokens = trimmed.split(WORD_BREAK).map(searchKey).filter((token) => token !== '');
+      let lead = '';
+      for (const token of tokens) if (token.length > lead.length) lead = token;
+      const leadBucket = lead.length === 1 ? bucketsByFirstCharacter.get(lead) : bucketsByFirstTwoCharacters.get(lead.slice(0, 2));
+      for (let pass = portsFirst ? 0 : 1; leadBucket && tokens.length >= 2 && pass < 2; pass++) {
+        let lastPlace = -1;
+        for (let index = 0; index < leadBucket.length && chosenCount < limit; index++) {
+          const keyIndex: number = leadBucket[index];
+          const placeIndex = keyPlaces[keyIndex];
+          if (placeIndex === lastPlace || chosenInSearch[placeIndex] === searchNumber || keyFlags[keyIndex] & INITIALS || !keys[keyIndex].startsWith(lead)) continue;
+          if (portsFirst && (pass === 0) !== (data.kinds[placeIndex] === 'p')) continue;
+          lastPlace = placeIndex;
+          let unmatched = tokens.length;
+          for (const token of tokens) {
+            let found = false;
+            for (let other = placeFirstKeys[placeIndex]; other < placeFirstKeys[placeIndex + 1] && !found; other++) {
+              found = (keyFlags[other] & INITIALS) === 0 && keys[other].startsWith(token);
+            }
+            if (!found) break;
+            unmatched--;
+          }
+          if (unmatched === 0) choose(placeIndex);
+        }
+      }
+    }
 
     // Initial consonants say nothing about the inside of a name ("ㄷㅋ" is not part of "…ㄷㅋ…").
     const literal = !isConsonantKey(key);
@@ -274,7 +318,8 @@ export function buildGazetteerIndex(data: GazetteerData): GazetteerIndex {
         const end = found + key.length;
         // The syllable is whole when the name ends there or a new syllable (consonant, then vowel) begins.
         const wholeSyllables = !endsInHangul || end === nextKeyOffset || (end + 1 < nextKeyOffset && isVowel(haystack.charCodeAt(end + 1)) && !isVowel(haystack.charCodeAt(end)));
-        if (wholeSyllables) choose(haystackPlaces[haystackKey]);
+        // "포항" is inside 후포항 and 장승포항: ports turn up inside a name only for a query that names a port.
+        if (wholeSyllables && (portsFirst || data.kinds[haystackPlaces[haystackKey]] !== 'p')) choose(haystackPlaces[haystackKey]);
         found = haystack.indexOf(key, wholeSyllables ? nextKeyOffset : found + 1);
       }
     }

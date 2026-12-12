@@ -1,4 +1,4 @@
-// Bundled offline place index (cities with Korean names, airports, countries): answers while typing, without the network.
+// Bundled offline place index (cities with Korean names, airports, passenger ports, countries): answers while typing, without the network.
 import type { Language } from '../../i18n';
 import type { Place } from '../geocode';
 import type { GazetteerIndex } from './searchIndex';
@@ -28,6 +28,7 @@ export function isGazetteerReady(): boolean {
  *  a query one typing slip away from a name is matched when nothing else is. Case, diacritics and spaces are ignored ("sao paulo" finds São Paulo),
  *  IATA codes work ("icn"), and Hangul is matched key by key, so a syllable still being composed ("도ㅋ") finds 도쿄 and "ㄷㅋ" does too.
  *  Names in either script match whatever the language; results are named in `language` ("Osaka · Japan" or "오사카 · 일본").
+ *  Airports and ports carry their `hub`; ports follow the cities they are named after unless the query names a port ("부산항", "busan port").
  *  Results are shared between calls: treat them as immutable. */
 export function searchLocalPlaces(query: string, limit = 8, language: Language = 'en'): Place[] {
   return gazetteerIndex ? gazetteerIndex.search(query, limit, language) : [];

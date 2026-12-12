@@ -1,4 +1,4 @@
-// Builds src/services/gazetteer/places.json: the offline place index (cities, airports, countries) searched while typing.
+// Builds src/services/gazetteer/places.json: the offline place index (cities, airports, ports, countries) searched while typing.
 // Sources: Natural Earth (public domain) plus the hand-kept additions in gazetteer-extras.mjs.
 // Usage: node scripts/build-gazetteer.mjs   (downloads are kept in node_modules/.cache/mapreel-gazetteer; GAZETTEER_CACHE overrides)
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -11,6 +11,7 @@ import {
   COUNTRY_NAMES,
   EXTRA_AIRPORTS,
   EXTRA_PLACES,
+  EXTRA_PORTS,
   POPULAR_CITIES,
   POPULAR_COUNTRIES,
   TOP_CITIES,
@@ -32,6 +33,9 @@ const CLEARLY_LARGEST = 3;
 const SAME_CITY_KM = 30;
 /** An addition this close to a Natural Earth city of the same name only adds its spellings to that city. */
 const SAME_PLACE_KM = 25;
+/** Ports rank below every city (whose importance is at least log10(500) ≈ 2.7), so a city leads the ports named after it. */
+const PORT_RANK = 2.5;
+const PORT_IMPORTANCE = 4.5;
 
 async function loadSource(fileName) {
   const cached = `${CACHE_DIRECTORY}/${fileName}`;
@@ -346,6 +350,25 @@ for (const extra of EXTRA_AIRPORTS) {
 const unusedAirportAliases = Object.keys(AIRPORT_ALIASES).filter((code) => !airportCodes.has(code));
 if (unusedAirportAliases.length > 0) throw new Error(`AIRPORT_ALIASES without an airport: ${unusedAirportAliases.join(', ')}`);
 
+// ── Ports ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+const ports = [];
+for (const extra of EXTRA_PORTS) {
+  const country = countryFor(extra.country, '');
+  // A quay on another country's land is a swapped or mistyped coordinate (one in the water is fine: outlines are coarse).
+  const landOf = countryShapes.find((shape) => pointInGeometry(extra.lngLat, shape.geometry))?.country;
+  if (landOf && landOf !== country) throw new Error(`EXTRA_PORTS: ${extra.latin[0]} lies in ${landOf.key}, not ${extra.country}`);
+  ports.push({
+    kind: 'p',
+    country,
+    korean: distinctKorean(extra.korean),
+    latin: distinctLatin(extra.latin),
+    lngLat: extra.lngLat,
+    region: extra.region,
+    koreanRegion: extra.koreanRegion,
+    code: '',
+  });
+}
+
 // ── Ranking and output ───────────────────────────────────────────────────────────────────────────────────────────────
 const places = [];
 for (const city of cities) {
@@ -357,6 +380,7 @@ for (const airport of airports) {
   const importance = airport.major ? 5 : 4.5;
   places.push({ ...airport, importance, rank: importance - airport.scaleRank * 0.02 });
 }
+for (const port of ports) places.push({ ...port, importance: PORT_IMPORTANCE, rank: PORT_RANK });
 const unknownPopularCountries = POPULAR_COUNTRIES.filter((code) => !countries.get(code)?.listed);
 if (unknownPopularCountries.length > 0) throw new Error(`POPULAR_COUNTRIES without a country: ${unknownPopularCountries.join(', ')}`);
 for (const country of countries.values()) {
@@ -398,6 +422,6 @@ const json = JSON.stringify(data);
 await writeFile(OUTPUT_FILE, `${json}\n`);
 const count = (kind) => places.filter((place) => place.kind === kind).length;
 process.stdout.write(
-  `${places.length} places (${count('c')} cities, ${count('a')} airports, ${count('n')} countries), ` +
+  `${places.length} places (${count('c')} cities, ${count('a')} airports, ${count('p')} ports, ${count('n')} countries), ` +
     `${(Buffer.byteLength(json) / 1024).toFixed(1)} KB raw, ${(gzipSync(json, { level: 9 }).length / 1024).toFixed(1)} KB gzip → ${OUTPUT_FILE}\n`,
 );

@@ -19,6 +19,8 @@ export interface Place {
   kind?: string;
   /** City-level name ("서울특별시" for a place named "청운효자동"), when the provider reports one. */
   locality?: string;
+  /** Airport or passenger port, when the place is one (drives the automatic travel mode). */
+  hub?: 'airport' | 'port';
   /** 'local' = bundled gazetteer (instant), 'remote' = geocoding service. */
   source?: 'local' | 'remote';
   /** Larger = more prominent, on one scale for both sources: about log10 of the population (country 7–9, big city 6–7.5, town 4.5,
@@ -38,6 +40,7 @@ interface PhotonResponse {
       state?: string;
       country?: string;
       countrycode?: string;
+      osm_key?: string;
       osm_value?: string;
       type?: string;
     };
@@ -49,6 +52,7 @@ interface NominatimResult {
   lon: string;
   name?: string;
   display_name?: string;
+  category?: string;
   type?: string;
   addresstype?: string;
   /** 4 country, 8 state, 12 county, 16 city, 18–20 town to suburb, 26 street, 30 single object. */
@@ -117,6 +121,64 @@ const METROPOLIS_RADIUS_METERS = 25_000;
 const TOWN_RADIUS_METERS = 10_000;
 const SPOT_RADIUS_METERS = 200;
 
+type Hub = NonNullable<Place['hub']>;
+
+/** OSM keys of things that are never an airport or a port, whatever their name says: towns ("Port of Spain", "Coffs Harbour"),
+ *  roads, stations, shops, hotels, parks, piers of a promenade. */
+const NOT_A_HUB_KEYS: Record<string, true> = {
+  place: true,
+  boundary: true,
+  highway: true,
+  railway: true,
+  shop: true,
+  office: true,
+  tourism: true,
+  leisure: true,
+  natural: true,
+  waterway: true,
+  historic: true,
+  man_made: true,
+  amenity: true,
+  landuse: true,
+  aeroway: true,
+};
+/** "김해국제공항", "인천국제공항 제1여객터미널", "成田国際空港", "Gimpo International Airport", "Aeroporto di Venezia". */
+const AIRPORT_NAME =
+  /공항$|공항.*터미널$|(?:空港|机场|機場)$|^(?:ท่าอากาศยาน|สนามบิน)|(?<![\p{L}\p{N}])(?:airport|aeroporto|aeropuerto|aéroport|aeroport|flughafen|luchthaven|lufthavn|flygplats|lentoasema|lotnisko|letiště|havalimanı|аэропорт|sân bay|cảng hàng không|bandar udara|bandara|lapangan terbang)(?![\p{L}\p{N}])/iu;
+const INTERNATIONAL = /(?<![\p{L}\p{N}])international(?![\p{L}\p{N}])/iu;
+/** "부산항", "제주항 연안여객터미널", "인천 연안부두", "Port of Dover", "Sanur Harbour", "Whitehall Ferry Terminal", "博多港" (not 香港).
+ *  Two syllables before 항 at least keep 포항 and 신항 (towns) out. */
+const PORT_NAME =
+  /(?:[가-힣]{2}항|항구|여객터미널|여객선터미널|페리터미널|크루즈터미널|연안부두|여객부두|선착장)$|[^\s港]{2}港$|(?:码头|碼頭|フェリーターミナル|フェリー乗り場)$|^ท่าเรือ|(?<![\p{L}\p{N}])(?:ferry\s+(?:terminal|port|pier|wharf|jetty|quay|dock|landing|building)|(?:cruise|passenger)\s+terminal|port\s+of|harbou?r|pelabuhan|cảng)(?![\p{L}\p{N}])|\sport(?:$|\s)/iu;
+/** "Incheon Airport Station", "Harbour View Hotel", "Sydney Harbour Bridge", "공항버스터미널": named after a hub, but something else. */
+const NOT_A_HUB_NAME =
+  /버스|(?<![\p{L}\p{N}])(?:station|stn|hotel|inn|motel|hostel|road|street|avenue|boulevard|highway|expressway|motorway|freeway|parking|car park|mall|plaza|market|interchange|junction|bridge|tunnel|bus|railway|express|school|hospital|park|beach|lighthouse|restaurant|cafe|view|city)(?![\p{L}\p{N}])/iu;
+
+/** What the provider's tags say: a hub, null for "something else", undefined when they say nothing about it. */
+function hubFromTags(name: string, key: string, value: string): Hub | null | undefined {
+  if (value === 'ferry_terminal' || key === 'harbour' || ((key === 'landuse' || key === 'industrial') && (value === 'port' || value === 'harbour'))) return 'port';
+  if (key.startsWith('seamark') && value.includes('ferry')) return 'port';
+  if (key === 'aeroway') {
+    if (value === 'terminal') return 'airport';
+    // Airfields, gliding clubs and heliports are aerodromes too; the ones people fly from call themselves an airport.
+    if (value === 'aerodrome' || value === 'airport') return AIRPORT_NAME.test(name) || INTERNATIONAL.test(name) ? 'airport' : null;
+  }
+  return NOT_A_HUB_KEYS[key] ? null : undefined;
+}
+
+/** Whether a place is an airport or a passenger port, from its OSM tags (Photon's osm_key/osm_value, Nominatim's category/type)
+ *  and, where those say nothing, from its name: "김해국제공항", "Gimpo Airport" → airport; "부산항", "인천 연안부두",
+ *  "Port of Dover", "Sanur Harbour", "Star Ferry Terminal" → port. Towns, districts and roads named after one ("Port of Spain"
+ *  tagged place=city, "공항동", "Airport Road") are neither. */
+export function classifyHub(name: string, tags: { key?: string; value?: string } = {}): Hub | undefined {
+  const trimmed = name.trim();
+  const tagged = hubFromTags(trimmed, tags.key ?? '', tags.value ?? '');
+  if (tagged !== undefined) return tagged ?? undefined;
+  if (trimmed === '' || NOT_A_HUB_NAME.test(trimmed)) return undefined;
+  if (AIRPORT_NAME.test(trimmed)) return 'airport';
+  return PORT_NAME.test(trimmed) ? 'port' : undefined;
+}
+
 const searchCache = new LruCache<string, Place[]>(300);
 const reverseCache = new LruCache<string, Omit<Place, 'lngLat'> | null>(500);
 // Nominatim usage policy: at most one request per second, shared by search and reverse.
@@ -177,6 +239,7 @@ function describeNominatimResult(result: NominatimResult, lngLat: LngLat): Omit<
     countryName: address.country,
     kind: result.type && !VAGUE_KIND.test(result.type) ? result.type : result.addresstype,
     locality,
+    hub: classifyHub(result.name ?? '', { key: result.category, value: result.type }),
   };
 }
 
@@ -220,6 +283,7 @@ async function searchPhoton(query: string, language: string, near: LngLat | null
       countryName: properties.country,
       kind: properties.osm_value && !VAGUE_KIND.test(properties.osm_value) ? properties.osm_value : properties.type,
       locality,
+      hub: classifyHub(properties.name ?? '', { key: properties.osm_key, value: properties.osm_value }),
       source: 'remote',
       importance: KIND_IMPORTANCE[properties.osm_value ?? ''] ?? KIND_IMPORTANCE[properties.type ?? ''] ?? UNKNOWN_IMPORTANCE,
     };

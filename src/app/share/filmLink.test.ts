@@ -80,6 +80,22 @@ describe('film link', () => {
     }
   });
 
+  it('carries the via points of a routed leg, so the route goes through them again', async () => {
+    const original = trip();
+    const via: LngLat[] = [[128.8961, 37.7519], [129.3114, 35.5384]];
+    original.legs[0] = { ...original.legs[0], via };
+
+    const restored = await decodeFilmLink(await encodeFilmLink(original));
+
+    expect(restored.legs[0]).toMatchObject({ status: 'pending', geometry: [] });
+    expect(restored.legs[0].via).toHaveLength(2);
+    restored.legs[0].via?.forEach((point, index) => {
+      expect(point[0]).toBeCloseTo(via[index][0], 4);
+      expect(point[1]).toBeCloseTo(via[index][1], 4);
+    });
+    expect(restored.legs[1].via).toBeUndefined();
+  });
+
   it('stays short enough to paste into a chat, however long the routed roads are', async () => {
     const original = trip();
     original.legs[1] = leg(original.stops[1], original.stops[2], { mode: 'sea', vehicle: 'boat', geometry: winding(original.stops[1].lngLat, original.stops[2].lngLat, 3000) });
@@ -127,6 +143,6 @@ describe('film link', () => {
 
     expect(film).toMatchObject({ name: untitledFilmName(), autoName: true });
     expect(film.settings).toEqual({ ...DEFAULT_SETTINGS, lineWidth: 12, fps: 60 });
-    expect(film.legs[0]).toMatchObject({ mode: 'drive', vehicle: 'car', status: 'pending', geometry: [] });
+    expect(film.legs[0]).toMatchObject({ mode: 'train', vehicle: 'train', status: 'pending', geometry: [] });
   });
 });
