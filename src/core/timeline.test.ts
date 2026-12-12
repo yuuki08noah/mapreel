@@ -282,11 +282,9 @@ describe('pass-through stops', () => {
     const zoomIncoming = (at.camera.zoom - before.camera.zoom) / 0.0001;
     const zoomOutgoing = (after.camera.zoom - at.camera.zoom) / 0.0001;
     expect(Math.abs(zoomIncoming - zoomOutgoing)).toBeLessThan(0.01);
-    for (const axis of [0, 1] as const) {
-      const incoming = (at.camera.center[axis] - before.camera.center[axis]) / 0.0001;
-      const outgoing = (after.camera.center[axis] - at.camera.center[axis]) / 0.0001;
-      expect(Math.abs(incoming - outgoing)).toBeLessThan(0.01);
-    }
+    const centerStep = screenOffset(before, after.camera.center, viewport);
+    expect(Math.abs(centerStep[0])).toBeLessThan(0.001);
+    expect(Math.abs(centerStep[1])).toBeLessThan(0.001);
     const zoomDeltas: number[] = [];
     let previous = frameAt(film, timeline, viewport, boundary - 0.3).camera.zoom;
     for (let index = 1; index <= 36; index++) {
@@ -397,18 +395,19 @@ describe('camera framing', () => {
     film.legs[2]!.geometry = [[30, 0], [75, 0], [120, 0]];
     const timeline = buildTimeline(film, viewport);
     const expectedEnds = [270, 390, 480];
-    const expectedCenters = [135, 330, 435];
     film.legs.forEach((_, index) => {
       const move = moveSegment(timeline, index);
       const middle = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
-      expect(unwrapLongitude(middle.camera.center[0], expectedCenters[index]!)).toBeCloseTo(expectedCenters[index]!, 8);
+      const centerOffset = screenOffset(middle, middle.vehicle!.lngLat, viewport);
+      expect(Math.abs(centerOffset[0])).toBeLessThanOrEqual(0.2);
+      expect(Math.abs(centerOffset[1])).toBeLessThanOrEqual(0.2);
       const arriving = frameAt(film, timeline, viewport, move.end - 0.000001);
       expect(unwrapLongitude(arriving.vehicle!.lngLat[0], expectedEnds[index]!)).toBeCloseTo(expectedEnds[index]!, 3);
       for (let sample = 0; sample < 600; sample++) {
         const frame = frameAt(film, timeline, viewport, move.start + (move.end - move.start) * sample / 600);
         const offset = screenOffset(frame, frame.vehicle!.lngLat, viewport);
-        expect(Math.abs(offset[0])).toBeLessThanOrEqual(0.450001);
-        expect(Math.abs(offset[1])).toBeLessThanOrEqual(0.450001);
+        expect(Math.abs(offset[0])).toBeLessThanOrEqual(0.2);
+        expect(Math.abs(offset[1])).toBeLessThanOrEqual(0.2);
       }
       const arrival = frameAt(film, timeline, viewport, move.end);
       expect(arrival.reachedStops).toBe(index + 2);
@@ -553,11 +552,10 @@ describe('per-leg automatic framing', () => {
           const frame = frameAt(film, timeline, size, move.start + (move.end - move.start) * (0.1 + sample / 100));
           minimumZoom = Math.min(minimumZoom, frame.camera.zoom);
           maximumZoom = Math.max(maximumZoom, frame.camera.zoom);
-          expect(frame.camera.center).toEqual(middle.camera.center);
         }
         maximumZoomDrift = Math.max(maximumZoomDrift, maximumZoom - minimumZoom);
         expect(maximumZoom - minimumZoom).toBeLessThan(0.05);
-        expect(frameAt(film, timeline, size, 0).camera).toEqual(middle.camera);
+        expect(frameAt(film, timeline, size, 0).camera.zoom).toBe(middle.camera.zoom);
         assertContinuous(film, size);
       }
     }
@@ -579,15 +577,18 @@ describe('per-leg automatic framing', () => {
     expect(zooms[0]).toBeCloseTo(zooms[1]!, 10);
   });
 
-  it('keeps the finished leg frame during photo and final holds', () => {
+  it('keeps the arrival zoom while centring on the traveller during photo and final holds', () => {
     const film = makeFilm([[0, 0], [1, 0], [4, 2]]);
     film.stops[1]!.photoIds = ['photo'];
     const timeline = buildTimeline(film, viewport);
     film.legs.forEach((_, index) => {
       const move = moveSegment(timeline, index);
-      const middle = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
+      const moving = frameAt(film, timeline, viewport, (move.start + move.end) / 2);
       const hold = timeline.segments.find((segment) => segment.kind === 'hold' && segment.stopIndex === index + 1)!;
-      expect(frameAt(film, timeline, viewport, (hold.start + hold.end) / 2).camera).toEqual(middle.camera);
+      const held = frameAt(film, timeline, viewport, hold.start + 0.05);
+      expect(held.camera.zoom).toBe(moving.camera.zoom);
+      expect(held.camera.center[0]).toBeCloseTo(film.stops[index + 1]!.lngLat[0]);
+      expect(held.camera.center[1]).toBeCloseTo(film.stops[index + 1]!.lngLat[1]);
     });
     assertContinuous(film);
   });
@@ -621,6 +622,34 @@ describe('per-leg automatic framing', () => {
     expect(held.camera.center[0]).toBeCloseTo(0.03);
     expect(held.camera.center[1]).toBeCloseTo(0);
     assertContinuous(film);
+  });
+
+  it('visibly scrolls along a 400 km road while keeping the vehicle in the central 40%', () => {
+    const film = makeFilm([[126, 36], [129, 37]]);
+    film.legs[0]!.mode = 'drive';
+    film.legs[0]!.vehicle = 'car';
+    film.legs[0]!.geometry = [[126, 36], [127, 37], [128, 36], [129, 37]];
+    const timeline = buildTimeline(film, viewport);
+    const move = moveSegment(timeline);
+    const duration = move.end - move.start;
+    const first = frameAt(film, timeline, viewport, move.start + duration * 0.2);
+    const last = frameAt(film, timeline, viewport, move.start + duration * 0.8);
+    const movement = screenOffset(first, last.camera.center, viewport);
+    const scroll = Math.max(Math.abs(movement[0]), Math.abs(movement[1]));
+    expect(scroll).toBeGreaterThan(0.3);
+    let maximumOffset = 0;
+    for (let time = move.start; time < move.end; time += 1 / 60) {
+      const frame = frameAt(film, timeline, viewport, time);
+      const offset = screenOffset(frame, frame.vehicle!.lngLat, viewport);
+      maximumOffset = Math.max(maximumOffset, Math.abs(offset[0]), Math.abs(offset[1]));
+      expect(Math.abs(offset[0])).toBeLessThanOrEqual(0.2);
+      expect(Math.abs(offset[1])).toBeLessThanOrEqual(0.2);
+      const extent = projectedPathExtent(frame, film.legs[0]!.geometry, viewport);
+      expect(Math.max(extent[0], extent[1])).toBeGreaterThanOrEqual(0.6);
+      expect(Math.max(extent[0], extent[1])).toBeLessThanOrEqual(0.72);
+    }
+    assertContinuous(film);
+    process.stdout.write(`Auto follow: ${(scroll * 100).toFixed(3)}% viewport scroll, ${(maximumOffset * 100).toFixed(3)}% maximum vehicle offset at 60fps\n`);
   });
 });
 

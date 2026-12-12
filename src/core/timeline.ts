@@ -113,6 +113,8 @@ interface TimelineData {
   position: PathPosition;
   before: PathPosition;
   after: PathPosition;
+  leadPosition: PathPosition;
+  followView: ProjectedView;
 }
 
 interface PathPosition {
@@ -256,6 +258,42 @@ function cameraViewAt(film: Film, data: TimelineData, legIndex: number, time: nu
   return { x: mercatorX(data.position.longitude), y: mercatorY(data.position.latitude), zoom: data.camera.followZooms[legIndex]! };
 }
 
+function travelPositionAt(data: TimelineData, timeline: Timeline, time: number, output: PathPosition): void {
+  const moves = data.motion!.moves;
+  const segment = segmentAt(timeline, clamp(time, 0, moves[moves.length - 1]?.end ?? 0));
+  if (segment.kind === 'move') {
+    const index = segment.legIndex!;
+    const move = moves[index]!;
+    const progress = interpolateHermite(0, 1, move.startSlope, move.endSlope, clamp((time - move.start) / (move.end - move.start), 0, 1));
+    positionAt(data.paths[index]!, progress, output);
+    return;
+  }
+  const stop = data.stops[segment.kind === 'hold' ? segment.stopIndex! : segment.kind === 'intro' ? 0 : data.stops.length - 1];
+  output.longitude = stop?.[0] ?? 0;
+  output.latitude = stop?.[1] ?? 20;
+}
+
+function followCenterAt(data: TimelineData, timeline: Timeline, time: number, output: ProjectedView): void {
+  let longitude = 0;
+  let latitude = 0;
+  let currentX = 0;
+  let currentY = 0;
+  for (let index = 0; index < 5; index++) {
+    travelPositionAt(data, timeline, time + index * 0.12, data.leadPosition);
+    longitude += data.leadPosition.longitude;
+    latitude += data.leadPosition.latitude;
+    if (index === 0) {
+      currentX = mercatorX(data.leadPosition.longitude);
+      currentY = mercatorY(data.leadPosition.latitude);
+    }
+  }
+  const scale = 512 * Math.pow(2, output.zoom);
+  const horizontalLead = data.camera.width * 0.1999 / scale;
+  const verticalLead = data.camera.height * 0.1999 / scale;
+  output.x = clamp(mercatorX(longitude / 5), currentX - horizontalLead, currentX + horizontalLead);
+  output.y = clamp(mercatorY(latitude / 5), currentY - verticalLead, currentY + verticalLead);
+}
+
 function createCameraTransition(film: Film, data: TimelineData, start: number, end: number, from: ProjectedView, to: ProjectedView, fromLeg: number | null, toLeg: number | null): CameraTransition {
   const stop = data.stops[toLeg ?? fromLeg! + 1]!;
   const transition: CameraTransition = {
@@ -314,7 +352,11 @@ function configureCameraTransitions(film: Film, data: TimelineData, timeline: Ti
   }
   if (film.stops.length > 0) {
     const lastStop = film.stops.length - 1;
-    const finalView = held[lastStop] || moves.length === 0 ? camera.holds[lastStop]! : cameraViewAt(film, data, moves.length - 1, moves[moves.length - 1]!.end);
+    let finalView = held[lastStop] || moves.length === 0 ? camera.holds[lastStop]! : cameraViewAt(film, data, moves.length - 1, moves[moves.length - 1]!.end);
+    if (film.legs[film.legs.length - 1]?.camera === 'auto') {
+      finalView = { ...finalView };
+      followCenterAt(data, timeline, timeline.duration, finalView);
+    }
     camera.outro = createFlight(finalView, camera.overview, { width: camera.width, height: camera.height });
   }
 }
@@ -370,6 +412,8 @@ function prepareTimeline(film: Film, viewport: Viewport): TimelineData {
     position: { longitude: 0, latitude: 0 },
     before: { longitude: 0, latitude: 0 },
     after: { longitude: 0, latitude: 0 },
+    leadPosition: { longitude: 0, latitude: 0 },
+    followView: { x: 0, y: 0, zoom: 0 },
   };
 }
 
@@ -472,15 +516,24 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
   let activeStop: number | null = null;
   let finishedLegs = 0;
   let distanceSoFar = 0;
+  let automaticCenterWeight = 0;
   let pitch = film.settings.terrain3d ? 35 : 0;
   if (segment.kind === 'intro') {
     interpolateView(cameraPlan.introStart, cameraPlan.introEnd, progress, view);
+    if (film.legs[0]?.camera === 'auto') {
+      data.followView.zoom = view.zoom;
+      followCenterAt(data, timeline, time, data.followView);
+      view.x = mix(cameraPlan.introStart.x, data.followView.x, progress);
+      view.y = mix(cameraPlan.introStart.y, data.followView.y, progress);
+    }
   } else if (segment.kind === 'hold') {
     activeStop = segment.stopIndex!;
     reachedStops = activeStop + 1;
     finishedLegs = activeStop;
     const hold = cameraPlan.holds[activeStop]!;
     interpolateView(hold, hold, 0, view);
+    if (film.legs[Math.max(0, activeStop - 1)]?.camera === 'auto') automaticCenterWeight = 1;
+    else if (film.legs[activeStop]?.camera === 'auto') automaticCenterWeight = ease(clamp((time - segment.end + 0.45) / 0.45, 0, 1));
   } else if (segment.kind === 'move') {
     const legIndex = segment.legIndex!;
     const leg = film.legs[legIndex]!;
@@ -508,9 +561,18 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     const entry = cameraPlan.entries[legIndex];
     const exit = cameraPlan.exits[legIndex];
     const transition = entry && time <= entry.end ? entry : exit && time >= exit.start ? exit : null;
+    if (leg.camera === 'auto') automaticCenterWeight = 1;
+    else if (entry && film.legs[legIndex - 1]?.camera === 'auto' && time <= entry.end) {
+      automaticCenterWeight = 1 - ease(clamp((time - move.start) / (entry.end - move.start), 0, 1));
+    } else if (exit && film.legs[legIndex + 1]?.camera === 'auto' && time >= exit.start) {
+      automaticCenterWeight = ease(clamp((time - exit.start) / (move.end - exit.start), 0, 1));
+    }
     if (transition) {
-      transitionCameraAt(transition, time, view);
-      keepVisible(view, vehicleX, vehicleY, viewport);
+      if (leg.camera === 'auto') view.zoom = mix(transition.from.zoom, transition.to.zoom, ease(clamp((time - transition.start) / (transition.end - transition.start), 0, 1)));
+      else {
+        transitionCameraAt(transition, time, view);
+        if (automaticCenterWeight === 0) keepVisible(view, vehicleX, vehicleY, viewport);
+      }
     }
     if (leg.vehicle !== 'none') {
       const before = data.before;
@@ -532,6 +594,12 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
     const cameraProgress = film.settings.outro ? ease(clamp(rawProgress / OUTRO_CAMERA_SHARE, 0, 1)) : progress;
     if (cameraPlan.outro) fly(cameraPlan.outro, cameraProgress, view);
     if (film.settings.terrain3d) pitch = 35 * (1 - cameraProgress);
+  }
+  if (automaticCenterWeight > 0) {
+    data.followView.zoom = view.zoom;
+    followCenterAt(data, timeline, time, data.followView);
+    view.x = mix(view.x, data.followView.x, automaticCenterWeight);
+    view.y = mix(view.y, data.followView.y, automaticCenterWeight);
   }
   for (let index = 0; index < finishedLegs; index++) legProgress[index] = 1;
   distanceSoFar += data.prefixDistances[finishedLegs]!;
