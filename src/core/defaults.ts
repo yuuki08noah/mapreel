@@ -27,7 +27,7 @@ export const DEFAULT_SETTINGS: FilmSettings = {
   font: 'Inter',
   audioId: null,
   audioVolume: 0.8,
-  labelLanguage: 'en',
+  labelLanguage: 'auto',
   logoId: null,
   logoCorner: 'top-right',
   logoSize: 0.12,
@@ -54,8 +54,13 @@ export function guessMode(distanceKm: number): TravelMode {
 }
 
 /** Films saved by older builds lack newer settings; fill them so every reader sees the current shape. */
+const SETTINGS_VERSION = 2;
+
 export function normalizeFilm(film: Film): Film {
-  return { ...film, settings: { ...DEFAULT_SETTINGS, ...film.settings } };
+  const settings = { ...DEFAULT_SETTINGS, ...film.settings };
+  // Version 1 copied the UI language into the film; map names now follow the app language unless chosen per film.
+  if ((film.settingsVersion ?? 1) < 2 && (settings.labelLanguage === 'en' || settings.labelLanguage === 'ko')) settings.labelLanguage = 'auto';
+  return { ...film, settings, settingsVersion: SETTINGS_VERSION };
 }
 
 export const uid = (): string => crypto.randomUUID();
@@ -77,7 +82,8 @@ export function newFilm(name?: string): Film {
     updatedAt: now,
     stops: [],
     legs: [],
-    settings: { ...DEFAULT_SETTINGS, labelLanguage: language },
+    settings: { ...DEFAULT_SETTINGS },
+    settingsVersion: SETTINGS_VERSION,
     pinned: false,
     archived: false,
   };

@@ -92,7 +92,7 @@ const SETTING_RULES: Record<keyof LinkSettings, SettingRule> = {
   outro: 'flag',
   font: { oneOf: ['Inter', 'Space Grotesk', 'Fraunces', 'JetBrains Mono', 'Noto Sans KR'] },
   audioVolume: { min: 0, max: 1 },
-  labelLanguage: { oneOf: ['local', 'ko', 'en'] },
+  labelLanguage: { oneOf: ['auto', 'local', 'ko', 'en'] },
   logoCorner: CORNERS,
   logoSize: { min: 0.02, max: 0.5 },
   cardDesign: { oneOf: ['minimal', 'bold', 'postcard'] },

@@ -1,5 +1,6 @@
 import type { ExpressionSpecification, LayerSpecification, MapLibreMap } from 'maplibre-gl';
 import type { LabelLanguage } from '../core/types';
+import { getLanguage } from '../i18n';
 
 type TextField = string | ExpressionSpecification | undefined;
 
@@ -8,7 +9,7 @@ type TextField = string | ExpressionSpecification | undefined;
  * the OpenFreeMap TileJSON: `name`, `name:ko`, `name:en`, `name:latin`, ...). The classic country labels carry the
  * same properties, so one rule serves every basemap.
  */
-const PREFERRED_NAMES: Record<LabelLanguage, readonly string[]> = {
+const PREFERRED_NAMES: Record<Exclude<LabelLanguage, 'auto'>, readonly string[]> = {
   ko: ['name:ko'],
   en: ['name:en', 'name:latin'],
   local: ['name'],
@@ -49,7 +50,7 @@ function tokensToExpression(text: string): ExpressionSpecification {
 export function localizedTextField(original: TextField, language: LabelLanguage): TextField {
   if (original === undefined || !readsPlaceName(original)) return original;
   const fallback = typeof original === 'string' ? tokensToExpression(original) : original;
-  const preferred = PREFERRED_NAMES[language].map((property): ExpressionSpecification => ['get', property]);
+  const preferred = PREFERRED_NAMES[language === 'auto' ? getLanguage() : language].map((property): ExpressionSpecification => ['get', property]);
   return ['coalesce', ...preferred, fallback] as ExpressionSpecification;
 }
 

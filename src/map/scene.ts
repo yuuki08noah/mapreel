@@ -40,6 +40,7 @@ import {
   countryFillVisible,
 } from './layers';
 import { applyLabelLanguage } from './labelLanguage';
+import { getLanguage, subscribeLanguage } from '../i18n';
 import { LiveOverlay } from './liveLayer';
 import { copyMark, planTipPatch, type LiveMark } from './liveTip';
 import { parsePhotoImageId, photoImageId, renderPhotoMarker } from './photoMarker';
@@ -125,6 +126,21 @@ async function loadBaseStyleOrClassic(id: MapStyleId): Promise<BaseStyle> {
   }
 }
 
+const settingsWithLanguage = { en: new WeakMap<FilmSettings, FilmSettings>(), ko: new WeakMap<FilmSettings, FilmSettings>() };
+
+/** 'auto' map names resolved to the app language; one stable object per (settings, language) so identity checks still skip no-op updates. */
+function withMapLanguage(settings: FilmSettings): FilmSettings {
+  if (settings.labelLanguage !== 'auto') return settings;
+  const language = getLanguage();
+  const cache = settingsWithLanguage[language];
+  let resolved = cache.get(settings);
+  if (!resolved) {
+    resolved = { ...settings, labelLanguage: language };
+    cache.set(settings, resolved);
+  }
+  return resolved;
+}
+
 export class MapScene {
   /**
    * Resolves once the style and custom layers are ready. Rejects when the style is refused, does not load in time
@@ -162,6 +178,8 @@ export class MapScene {
   private base: BaseStyle;
   private settings: FilmSettings;
   private requestedSettings: FilmSettings;
+  private unresolvedSettings: FilmSettings;
+  private readonly unsubscribeLanguage: () => void;
   private settingsTask: Promise<void> | null = null;
   private atlas: CountryAtlas | null;
   private atlasTask: Promise<void> | null = null;
@@ -252,8 +270,12 @@ export class MapScene {
   private constructor(options: SceneOptions, base: BaseStyle) {
     this.base = base;
     this.atlas = base.atlas;
-    this.settings = options.settings;
-    this.requestedSettings = options.settings;
+    this.unresolvedSettings = options.settings;
+    this.settings = withMapLanguage(options.settings);
+    this.requestedSettings = this.settings;
+    this.unsubscribeLanguage = subscribeLanguage(() => {
+      if (this.unresolvedSettings.labelLanguage === 'auto') void this.setSettings(this.unresolvedSettings);
+    });
     this.interactive = options.interactive;
     this.photos = options.photos;
     this.backdrop.setColors(base.palette);
@@ -303,7 +325,9 @@ export class MapScene {
   }
 
   /** Applies style/projection/terrain/line/label changes; resolves when the new style is ready. */
-  async setSettings(s: FilmSettings): Promise<void> {
+  async setSettings(requested: FilmSettings): Promise<void> {
+    this.unresolvedSettings = requested;
+    const s = withMapLanguage(requested);
     this.requestedSettings = s;
     if (this.settingsTask) return this.settingsTask;
     if (s === this.settings || this.destroyed) return;
@@ -454,6 +478,7 @@ export class MapScene {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.unsubscribeLanguage();
     this.ready = false;
     this.mapClickCallbacks.clear();
     this.stopClickCallbacks.clear();

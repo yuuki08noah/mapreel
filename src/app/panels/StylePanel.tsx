@@ -160,6 +160,7 @@ function MapOptionsSection() {
     { value: 'mercator', label: copy.flat },
   ];
   const labelLanguageOptions: { value: LabelLanguage; label: string }[] = [
+    { value: 'auto', label: copy.labelAuto },
     { value: 'ko', label: copy.labelKorean },
     { value: 'en', label: copy.labelEnglish },
     { value: 'local', label: copy.labelLocal },

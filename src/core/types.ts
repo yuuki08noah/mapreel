@@ -55,7 +55,8 @@ export interface Leg {
 export type MapStyleId = 'classic' | 'light' | 'dark' | 'liberty' | 'satellite' | 'outdoor';
 export type Aspect = '16:9' | '9:16' | '1:1';
 export type Resolution = 720 | 1080 | 1440 | 2160;
-export type LabelLanguage = 'local' | 'ko' | 'en';
+/** 'auto' follows the app's UI language (live, and at export time). */
+export type LabelLanguage = 'auto' | 'local' | 'ko' | 'en';
 export type Corner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export type CardDesign = 'minimal' | 'bold' | 'postcard';
 export type FontId = 'Inter' | 'Space Grotesk' | 'Fraunces' | 'JetBrains Mono' | 'Noto Sans KR';
@@ -104,6 +105,8 @@ export interface FilmSettings {
 
 export interface Film {
   id: string;
+  /** Shape version of saved settings; older films are upgraded once in normalizeFilm. */
+  settingsVersion?: number;
   name: string;
   /** The name follows the route ("서울 → 부산") until the user renames the film. */
   autoName?: boolean;
