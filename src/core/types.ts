@@ -46,6 +46,8 @@ export interface Leg {
   camera: 'auto' | 'follow' | 'overview';
   /** Geometry was drawn by hand; routing must never replace it. */
   drawn?: boolean;
+  /** User-placed via points the route must pass through, in travel order (not including the two stops). */
+  via?: LngLat[];
   /** Geometry is a straight-line stand-in because routing found no path; the editor offers a retry. */
   fallback?: boolean;
   /** ROUTE_VERSION of the routing that made the geometry; absent on legs routed by older builds and on tracks imported from a file. */
