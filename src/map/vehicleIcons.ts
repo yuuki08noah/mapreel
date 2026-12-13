@@ -10,87 +10,81 @@ interface VehicleIcon {
   accent?: string;
 }
 
+// Each 48×48 silhouette faces north so its nose follows the projected route tangent.
 const ICONS: Record<DrawableVehicle, VehicleIcon> = {
   plane: {
     size: 48,
     body: 'M24 2Q27 2 27 10V18L45 29V33L27 28V37L33 42V45L24 43L15 45V42L21 37V28L3 33V29L21 18V10Q21 2 24 2Z',
+    ink: 'M22 9Q24 6 26 9V10.5Q24 9 22 10.5Z',
     accent: 'M21 35H27V38H21ZM4 29L8 26.5V31.6L4 32.7ZM44 29L40 26.5V31.6L44 32.7Z',
   },
   train: {
-    size: 50,
-    body: 'M4 14H25Q31 14 37 21L44 29Q46 33 40 33H4Z M8 33H16V36H8Z M27 33H35V36H27Z',
-    ink: 'M7 18H12V23H7Z M15 18H20V23H15Z M23 18H28V23H23Z M31 18Q34 19 38 24H31Z',
-    accent: 'M4 26H39L42 29H4Z',
+    size: 54,
+    body: 'M24 2C28 2 31 8 31 14V24Q31 26 29 26H19Q17 26 17 24V14C17 8 20 2 24 2Z M19 28H29Q31 28 31 30V43Q31 45 29 45H19Q17 45 17 43V30Q17 28 19 28Z',
+    ink: 'M19 12Q24 5 29 12L28 15Q24 13 20 15Z M21 18H27V20H21Z M21 32H27V34H21Z M21 36H27V38H21Z',
+    accent: 'M17 15H19V24H17Z M29 15H31V24H29Z M17 30H19V43H17Z M29 30H31V43H29Z',
   },
   car: {
-    size: 46,
-    body: 'M5 23L10 21L15 14Q16 12 20 12H28Q31 12 33 15L38 22L43 24V32H5Z M10 32a5 5 0 1 0 10 0a5 5 0 1 0-10 0M29 32a5 5 0 1 0 10 0a5 5 0 1 0-10 0',
-    ink: 'M13 22L18 15H22V22Z M25 15H29L34 22H25Z M12 32a3 3 0 1 0 6 0a3 3 0 1 0-6 0M31 32a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
-    accent: 'M5 25H11V28H5Z',
+    size: 44,
+    body: 'M13 13Q13 5 19 5H29Q35 5 35 13V17H38V20H35V38Q35 43 30 43H18Q13 43 13 38V20H10V17H13Z',
+    ink: 'M15 15Q24 11 33 15L30 21H18Z M15 19L17 23V30L15 33Z M33 19L31 23V30L33 33Z M18 32H30L32 36Q24 38 16 36Z',
+    accent: 'M15 39H20V42H16Z M28 39H33L32 42H28Z',
   },
   bus: {
-    size: 46,
-    body: 'M4 15Q4 11 8 11H36Q40 11 41 16L44 25V33H4Z M8 33a5 5 0 1 0 10 0a5 5 0 1 0-10 0 M30 33a5 5 0 1 0 10 0a5 5 0 1 0-10 0',
-    ink: 'M7 15H13V23H7Z M16 15H22V23H16Z M25 15H31V23H25Z M34 15H38L41 23H34Z M10 33a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M32 33a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
-    accent: 'M4 25H44V28H4Z',
+    size: 48,
+    body: 'M14 8Q14 4 18 4H30Q34 4 34 8V10H37V13H34V41Q34 44 31 44H17Q14 44 14 41V13H11V10H14Z',
+    ink: 'M16 8Q24 6 32 8V13H16Z M20 18H28V20H20Z M20 22H28V24H20Z M20 30H28V34H20Z',
+    accent: 'M14 15H16V37H14Z M32 15H34V37H32Z M17 39H31V42H17Z',
   },
   boat: {
-    size: 46,
-    body: 'M5 26H10V16H16V9H23V16H31L37 25H45L36 37H11Z',
-    ink: 'M13 19H17V23H13Z M20 19H24V23H20Z M27 19H30L33 23H27Z',
-    accent: 'M7 29H42L39 33H9Z M16 9H23V12H16Z',
+    size: 48,
+    body: 'M24 3Q36 13 36 27L34 41Q34 44 30 44H18Q14 44 14 41L12 27Q12 13 24 3Z',
+    ink: 'M16 22L24 18L32 22V26L24 23L16 26Z M17 28H19V36H17Z M29 28H31V36H29Z',
+    accent: 'M24 9L27 15H21Z M21 27H27V34H21Z M17 38H31V41H17Z',
   },
   balloon: {
-    size: 44,
-    body: 'M24 3C5 3 5 23 19 34H29C43 23 43 3 24 3Z M19 37H29L28 44H20Z',
-    accent: 'M24 3C15 6 16 23 22 34H26C32 23 33 6 24 3Z M19 37H29L28 43H20Z',
+    size: 42,
+    body: 'M24 4A20 20 0 1 1 24 44A20 20 0 1 1 24 4Z',
+    ink: 'M24 19A5 5 0 1 1 24 29A5 5 0 1 1 24 19Z',
+    accent: 'M22 19L16.35 5.52A20 20 0 0 1 31.65 5.52L26 19Z M29 22L42.48 16.35A20 20 0 0 1 42.48 31.65L29 26Z M26 29L31.65 42.48A20 20 0 0 1 16.35 42.48L22 29Z M19 26L5.52 31.65A20 20 0 0 1 5.52 16.35L19 22Z',
   },
   helicopter: {
-    size: 48,
-    body: 'M3 14H7L11 23H17Q19 17 27 17V13H12V10H44V13H30V17Q40 17 45 28Q46 33 39 33H30V36H40V39H17V36H26V33Q20 33 17 27L3 24Z',
-    ink: 'M32 20Q38 21 41 28H32Z',
-    accent: 'M3 14H7L9 19H3Z M21 24H28V28H21Z',
+    size: 50,
+    body: 'M24 6C32 6 34 22 27 29L26 39H31V42H26L25 45H23L22 42H17V39H22L21 29C14 22 16 6 24 6Z M6 6L8 4L42 32L40 34Z M6 32L40 4L42 6L8 34Z',
+    ink: 'M19 14Q24 5 29 14L24 12Z M8 7L9 6L40 31L39 32Z M8 31L39 6L40 7L9 32Z',
+    accent: 'M21 19A3 3 0 1 1 27 19A3 3 0 1 1 21 19Z M22 35H26V38H22Z',
   },
   bike: {
-    size: 48,
-    body: 'M3 32a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M27 32a9 9 0 1 0 18 0a9 9 0 1 0-18 0 M18 18L24 11L32 17H36V21H30L25 18L22 22L28 27L25 35H21L23 29L16 24Z M24 7a4 4 0 1 0 8 0a4 4 0 1 0-8 0',
-    ink: 'M6 32a6 6 0 1 0 12 0a6 6 0 1 0-12 0 M30 32a6 6 0 1 0 12 0a6 6 0 1 0-12 0',
-    accent: 'M17 19L24 12L28 16L21 23Z',
+    size: 44,
+    body: 'M22 4H26V13H36V17H34V26Q34 31 26 33V44H22V33Q14 31 14 26V17H12V13H22Z',
+    ink: 'M23 5H25V14H23Z M18 16H30V18H18Z M17 18H20V24L17 26Z M28 18H31V26L28 24Z M23 33H25V43H23Z',
+    accent: 'M24 15C30 15 30 24 24 26C18 24 18 15 24 15Z',
   },
   walker: {
-    size: 40,
-    body: 'M22 8a5 5 0 1 0 10 0a5 5 0 1 0-10 0 M22 15H28L33 22H39V27H30L27 23L25 29L32 34V45H26V37L20 33L15 44H8L16 28L19 22L14 24L12 30H7L10 20Z',
-    accent: 'M22 15H28L24 28L17 26Z',
+    size: 38,
+    body: 'M26 17V9Q26 5 31 6Q34 7 32 18L38 21L41 30Q40 34 36 32L32 27L28 31H22L21 39Q19 43 15 40L16 30L10 26L7 16Q9 12 13 15L16 20L21 17Z',
+    ink: 'M16 20Q24 10 32 20V26Q24 34 16 26Z',
+    accent: 'M18 22A6 6 0 1 1 30 22A6 6 0 1 1 18 22Z M20 17Q24 10 28 17Z',
   },
 };
 
 const PREFIX = 'vehicle:';
-const LEFT_PREFIX = 'vehicle:left:';
 
-export function facesLeft(kind: DrawableVehicle, bearing: number): boolean {
-  return kind !== 'plane' && kind !== 'balloon' && bearing < 0;
+export function vehicleImageId(kind: DrawableVehicle): string {
+  return PREFIX + kind;
 }
 
-export function vehicleImageId(kind: DrawableVehicle, bearing: number): string {
-  return (facesLeft(kind, bearing) ? LEFT_PREFIX : PREFIX) + kind;
-}
-
-export function parseVehicleImageId(imageId: string): { kind: DrawableVehicle; left: boolean } | null {
+export function parseVehicleImageId(imageId: string): DrawableVehicle | null {
   if (!imageId.startsWith(PREFIX)) return null;
-  const left = imageId.startsWith(LEFT_PREFIX);
-  const kind = imageId.slice(left ? LEFT_PREFIX.length : PREFIX.length);
-  return Object.hasOwn(ICONS, kind) ? { kind: kind as DrawableVehicle, left } : null;
+  const kind = imageId.slice(PREFIX.length);
+  return Object.hasOwn(ICONS, kind) ? (kind as DrawableVehicle) : null;
 }
 
-export function renderVehicleIcon(kind: DrawableVehicle, mapPixelRatio: number, left = false): RasterImage {
+export function renderVehicleIcon(kind: DrawableVehicle, mapPixelRatio: number): RasterImage {
   const icon = ICONS[kind];
   const density = Math.min(4, Math.max(2, Math.ceil(mapPixelRatio)));
   const pixels = icon.size * density;
   const context = createContext2D(pixels, pixels);
-  if (left) {
-    context.translate(pixels, 0);
-    context.scale(-1, 1);
-  }
   context.scale(pixels / 48, pixels / 48);
   const body = new Path2D(icon.body);
   context.strokeStyle = '#141a2a';

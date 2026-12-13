@@ -876,8 +876,8 @@ export class MapScene {
       coordinates[0] = drawn.lngLat[0];
       coordinates[1] = drawn.lngLat[1];
       const properties = this.vehicleProperties;
-      properties.image = vehicleImageId(drawn.kind, drawn.bearing);
-      const axis = this.live.projectedIconAxis(this.mapInstance, drawn.kind);
+      properties.image = vehicleImageId(drawn.kind);
+      const axis = this.live.projectedIconAxis(this.mapInstance);
       properties.bearing = Math.atan2(axis.y, axis.x) * 180 / Math.PI;
       features.push(this.vehicleFeature);
     }
@@ -993,7 +993,7 @@ export class MapScene {
     }
     const vehicle = parseVehicleImageId(imageId);
     if (vehicle) {
-      this.addImage(imageId, renderVehicleIcon(vehicle.kind, this.mapInstance.getPixelRatio(), vehicle.left));
+      this.addImage(imageId, renderVehicleIcon(vehicle, this.mapInstance.getPixelRatio()));
       return;
     }
     if (imageId.startsWith('flag:')) {

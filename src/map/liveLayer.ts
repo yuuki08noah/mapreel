@@ -3,7 +3,7 @@ import type { LngLat } from '../core/types';
 import { createContext2D } from './canvas';
 import { assertGlClean, clearGlErrors, linkProgram } from './glGuard';
 import type { TipPatch } from './liveTip';
-import { facesLeft, renderVehicleIcon, type DrawableVehicle } from './vehicleIcons';
+import { renderVehicleIcon, type DrawableVehicle } from './vehicleIcons';
 
 /** Corners of a quad from the vertex index, as a triangle strip: (0,0) (1,0) (0,1) (1,1). */
 const CORNER = 'vec2 corner = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));';
@@ -14,13 +14,12 @@ const SPRITE_VERTEX_SHADER = `#version 300 es
 uniform vec2 u_viewport;
 uniform vec2 u_center;
 uniform vec2 u_right;
-uniform bool u_flip;
 out vec2 v_uv;
 void main() {
   ${CORNER}
   vec2 down = vec2(-u_right.y, u_right.x);
   vec2 position = u_center + u_right * (corner.x * 2.0 - 1.0) + down * (corner.y * 2.0 - 1.0);
-  v_uv = vec2(u_flip ? 1.0 - corner.x : corner.x, corner.y);
+  v_uv = corner;
   ${TO_CLIP}
 }`;
 
@@ -97,7 +96,6 @@ interface GraphicsState {
   spriteViewport: WebGLUniformLocation | null;
   spriteCenter: WebGLUniformLocation | null;
   spriteRight: WebGLUniformLocation | null;
-  spriteFlip: WebGLUniformLocation | null;
   lineProgram: WebGLProgram;
   lineViewport: WebGLUniformLocation | null;
   lineColor: WebGLUniformLocation | null;
@@ -256,7 +254,6 @@ export class LiveOverlay {
       spriteViewport: gl.getUniformLocation(spriteProgram, 'u_viewport'),
       spriteCenter: gl.getUniformLocation(spriteProgram, 'u_center'),
       spriteRight: gl.getUniformLocation(spriteProgram, 'u_right'),
-      spriteFlip: gl.getUniformLocation(spriteProgram, 'u_flip'),
       lineProgram,
       lineViewport: gl.getUniformLocation(lineProgram, 'u_viewport'),
       lineColor: gl.getUniformLocation(lineProgram, 'u_color'),
@@ -343,14 +340,9 @@ export class LiveOverlay {
 
   // ---- vehicle --------------------------------------------------------------------------------
 
-  projectedIconAxis(map: MapLibreMap, kind: DrawableVehicle, anchor?: { x: number; y: number }) {
+  projectedIconAxis(map: MapLibreMap, anchor = map.project(this.vehicle.lngLat)) {
     const axis = this.iconAxis;
-    axis.x = 1;
-    axis.y = 0;
-    if (kind !== 'plane' && kind !== 'train') return axis;
-
     const { lngLat, bearing } = this.vehicle;
-    anchor ??= map.project(lngLat);
     const heading = bearing * DEGREES_TO_RADIANS;
     const step = 360 / (512 * 2 ** map.getZoom());
     this.probe[0] = lngLat[0] + Math.sin(heading) * step;
@@ -359,17 +351,8 @@ export class LiveOverlay {
     const dx = ahead.x - anchor.x;
     const dy = ahead.y - anchor.y;
     const length = Math.hypot(dx, dy);
-    if (!(length > 1e-6)) return axis;
-
-    // The plane points up in its texture; the train points right, or left when mirrored.
-    if (kind === 'train') {
-      const scale = (facesLeft(kind, bearing) ? -1 : 1) / length;
-      axis.x = dx * scale;
-      axis.y = dy * scale;
-    } else {
-      axis.x = -dy / length;
-      axis.y = dx / length;
-    }
+    axis.x = length > 1e-6 ? -dy / length : 1;
+    axis.y = length > 1e-6 ? dx / length : 0;
     return axis;
   }
 
@@ -394,13 +377,12 @@ export class LiveOverlay {
     gl.activeTexture(gl.TEXTURE0);
     const { texture, halfSize } = this.spriteFor(graphics, kind, map.getPixelRatio());
     const anchor = map.project(vehicle.lngLat);
-    const axis = this.projectedIconAxis(map, kind, anchor);
+    const axis = this.projectedIconAxis(map, anchor);
 
     gl.useProgram(graphics.spriteProgram);
     gl.uniform2f(graphics.spriteViewport, this.viewportWidth, this.viewportHeight);
     gl.uniform2f(graphics.spriteCenter, anchor.x, anchor.y);
     gl.uniform2f(graphics.spriteRight, axis.x * halfSize, axis.y * halfSize);
-    gl.uniform1i(graphics.spriteFlip, facesLeft(kind, vehicle.bearing) ? 1 : 0);
     LiveOverlay.blendOverMap(gl);
     gl.bindVertexArray(null);
     gl.bindTexture(gl.TEXTURE_2D, texture);
