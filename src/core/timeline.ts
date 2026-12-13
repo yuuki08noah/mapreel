@@ -39,7 +39,7 @@ export interface FrameState {
   camera: CameraState;
   /** 0..1 drawn fraction per leg. */
   legProgress: number[];
-  vehicle: { lngLat: LngLat; bearing: number; legIndex: number; kind: Vehicle; /** 0..1 lift for flights (peak mid-leg). */ altitude: number } | null;
+  vehicle: { lngLat: LngLat; bearing: number; legIndex: number; kind: Vehicle } | null;
   /** Number of stops already reached (stops[0..reachedStops-1] show labels/points). */
   reachedStops: number;
   /** Stop currently held at, if any. */
@@ -612,7 +612,7 @@ export function frameAt(film: Film, timeline: Timeline, viewport: Viewport, t: n
       const longitudeDelta = (after.longitude - before.longitude) * Math.PI / 180;
       const bearing = Math.atan2(Math.sin(longitudeDelta) * Math.cos(latitudeAfter),
         Math.cos(latitudeBefore) * Math.sin(latitudeAfter) - Math.sin(latitudeBefore) * Math.cos(latitudeAfter) * Math.cos(longitudeDelta)) * 180 / Math.PI;
-      vehicle = { lngLat: [normalizeLongitude(position.longitude), position.latitude], bearing, legIndex, kind: leg.vehicle, altitude: leg.mode === 'flight' ? Math.sin(Math.PI * progress) : 0 };
+      vehicle = { lngLat: [normalizeLongitude(position.longitude), position.latitude], bearing, legIndex, kind: leg.vehicle };
     }
   } else {
     reachedStops = film.stops.length;

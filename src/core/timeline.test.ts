@@ -210,7 +210,6 @@ describe('timeline choreography', () => {
     expect(frame.legProgress[0]).toBeLessThan(1);
     expect(frame.legProgress[1]).toBe(0);
     expect(frame.distanceSoFar).toBeCloseTo(timeline.legLengths[0]! * frame.legProgress[0]!, 5);
-    expect(frame.vehicle!.altitude).toBeCloseTo(Math.sin(Math.PI * frame.legProgress[0]!));
     const secondMove = moveSegment(timeline, 1);
     const second = frameAt(film, timeline, viewport, (secondMove.start + secondMove.end) / 2);
     expect(second.legProgress[0]).toBe(1);
@@ -537,7 +536,6 @@ describe('camera framing', () => {
     for (let sample = 1; sample < 300; sample++) {
       const frame = frameAt(film, timeline, viewport, move.start + (move.end - move.start) * sample / 300);
       expect(Math.abs(frame.vehicle!.bearing - previousBearing)).toBeLessThan(2);
-      expect(frame.vehicle!.altitude).toBe(0);
       previousBearing = frame.vehicle!.bearing;
     }
     const middle = frameAt(film, timeline, viewport, (move.start + move.end) / 2);

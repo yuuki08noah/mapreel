@@ -150,9 +150,8 @@ function stopLayers(palette: StylePalette, settings: FilmSettings): LayerSpecifi
       layout: {
         'icon-image': ['get', 'image'],
         'icon-rotate': ['get', 'bearing'],
-        'icon-size': ['get', 'size'],
-        'icon-rotation-alignment': 'map',
-        'icon-pitch-alignment': 'map',
+        'icon-rotation-alignment': 'viewport',
+        'icon-pitch-alignment': 'viewport',
         'icon-allow-overlap': true,
         'icon-ignore-placement': true,
       },

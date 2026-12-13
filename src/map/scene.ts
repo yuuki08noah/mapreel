@@ -49,7 +49,7 @@ import { PartialPath, buildLegPath, chunkSizeFor, vertexIndexAt, type LegPath } 
 import { SpaceBackdrop } from './spaceBackdrop';
 import { settledWithinLimits, styleLoaded, type StartupLimits } from './startup';
 import { CLASSIC_DETAIL_MIN_ZOOM, CLASSIC_DETAIL_SOURCE, COUNTRIES_SOURCE, LOCAL_IDEOGRAPH_FONT_FAMILY, loadBaseStyle, type BaseStyle } from './styles';
-import { MAX_ALTITUDE_SCALE, parseVehicleImageId, renderVehicleIcon, vehicleImageId, type DrawableVehicle } from './vehicleIcons';
+import { parseVehicleImageId, renderVehicleIcon, vehicleImageId, type DrawableVehicle } from './vehicleIcons';
 
 export { attributionFor } from './attribution';
 
@@ -240,7 +240,7 @@ export class MapScene {
   private liveDirty = false;
   private readonly liveFeatures: Feature[] = [];
   private readonly liveData: FeatureCollection = { type: 'FeatureCollection', features: this.liveFeatures };
-  private readonly vehicleProperties = { image: '', bearing: 0, size: 1 };
+  private readonly vehicleProperties = { image: '', bearing: 0 };
   private readonly vehicleFeature: Feature<Point> = { type: 'Feature', properties: this.vehicleProperties, geometry: { type: 'Point', coordinates: [0, 0] } };
   private readonly vehicleFeatures: Feature[] = [];
   private readonly vehicleData: FeatureCollection = { type: 'FeatureCollection', features: this.vehicleFeatures };
@@ -767,12 +767,11 @@ export class MapScene {
 
     // The vehicle never goes through the map's worker: the overlay draws it in the frame the camera moves in.
     if (showVehicle) {
-      if (vehicleMoved || drawn.kind !== vehicle.kind || drawn.bearing !== vehicle.bearing || drawn.altitude !== vehicle.altitude) {
+      if (vehicleMoved || drawn.kind !== vehicle.kind || drawn.bearing !== vehicle.bearing) {
         drawn.kind = vehicle.kind as DrawableVehicle;
         drawn.lngLat[0] = vehicle.lngLat[0];
         drawn.lngLat[1] = vehicle.lngLat[1];
         drawn.bearing = vehicle.bearing;
-        drawn.altitude = vehicle.altitude;
         overlayChanged = true;
       }
     } else if (drawn.kind !== null) {
@@ -877,9 +876,8 @@ export class MapScene {
       coordinates[0] = drawn.lngLat[0];
       coordinates[1] = drawn.lngLat[1];
       const properties = this.vehicleProperties;
-      properties.image = vehicleImageId(drawn.kind);
-      properties.bearing = drawn.bearing;
-      properties.size = 1 + (MAX_ALTITUDE_SCALE - 1) * Math.min(Math.max(drawn.altitude, 0), 1);
+      properties.image = vehicleImageId(drawn.kind, drawn.bearing);
+      properties.bearing = drawn.kind === 'plane' ? drawn.bearing : 0;
       features.push(this.vehicleFeature);
     }
     this.vehicleSource?.setData(this.vehicleData);
@@ -994,7 +992,7 @@ export class MapScene {
     }
     const vehicle = parseVehicleImageId(imageId);
     if (vehicle) {
-      this.addImage(imageId, renderVehicleIcon(vehicle, this.mapInstance.getPixelRatio()));
+      this.addImage(imageId, renderVehicleIcon(vehicle.kind, this.mapInstance.getPixelRatio(), vehicle.left));
       return;
     }
     if (imageId.startsWith('flag:')) {
