@@ -173,6 +173,7 @@ export class LiveOverlay {
   private readonly lineColor = new Float32Array([1, 1, 1, 1]);
   private readonly segmentData = new Float32Array(SEGMENT_FLOATS * MAX_SEGMENTS);
   private readonly probe: LngLat = [0, 0];
+  private readonly iconAxis = { x: 1, y: 0 };
 
   /** `onFailure` is called once, with the first error either layer meets. */
   constructor(
@@ -342,14 +343,43 @@ export class LiveOverlay {
 
   // ---- vehicle --------------------------------------------------------------------------------
 
+  projectedIconAxis(map: MapLibreMap, kind: DrawableVehicle, anchor?: { x: number; y: number }) {
+    const axis = this.iconAxis;
+    axis.x = 1;
+    axis.y = 0;
+    if (kind !== 'plane' && kind !== 'train') return axis;
+
+    const { lngLat, bearing } = this.vehicle;
+    anchor ??= map.project(lngLat);
+    const heading = bearing * DEGREES_TO_RADIANS;
+    const step = 360 / (512 * 2 ** map.getZoom());
+    this.probe[0] = lngLat[0] + Math.sin(heading) * step;
+    this.probe[1] = lngLat[1] + Math.cos(heading) * step * Math.cos(lngLat[1] * DEGREES_TO_RADIANS);
+    const ahead = map.project(this.probe);
+    const dx = ahead.x - anchor.x;
+    const dy = ahead.y - anchor.y;
+    const length = Math.hypot(dx, dy);
+    if (!(length > 1e-6)) return axis;
+
+    // The plane points up in its texture; the train points right, or left when mirrored.
+    if (kind === 'train') {
+      const scale = (facesLeft(kind, bearing) ? -1 : 1) / length;
+      axis.x = dx * scale;
+      axis.y = dy * scale;
+    } else {
+      axis.x = -dy / length;
+      axis.y = dx / length;
+    }
+    return axis;
+  }
+
   private renderVehicle(gl: WebGL2RenderingContext): void {
     const { vehicle, map } = this;
     const kind = vehicle.kind;
     if (kind === null || !map) return;
     const longitude = vehicle.lngLat[0];
     const latitude = vehicle.lngLat[1];
-    const zoom = map.getZoom();
-    if (this.globe && zoom < GLOBE_MAX_ZOOM) {
+    if (this.globe && map.getZoom() < GLOBE_MAX_ZOOM) {
       const center = map.getCenter();
       const centerLatitude = center.lat * DEGREES_TO_RADIANS;
       const vehicleLatitude = latitude * DEGREES_TO_RADIANS;
@@ -364,28 +394,12 @@ export class LiveOverlay {
     gl.activeTexture(gl.TEXTURE0);
     const { texture, halfSize } = this.spriteFor(graphics, kind, map.getPixelRatio());
     const anchor = map.project(vehicle.lngLat);
-    let rightX = halfSize;
-    let rightY = 0;
-    if (kind === 'plane') {
-      // Project only the heading: perspective must not skew the flat icon or move it off the route.
-      const heading = vehicle.bearing * DEGREES_TO_RADIANS;
-      const step = 360 / (512 * 2 ** zoom);
-      this.probe[0] = longitude + Math.sin(heading) * step;
-      this.probe[1] = latitude + Math.cos(heading) * step * Math.cos(latitude * DEGREES_TO_RADIANS);
-      const ahead = map.project(this.probe);
-      const dx = ahead.x - anchor.x;
-      const dy = ahead.y - anchor.y;
-      const length = Math.hypot(dx, dy);
-      if (length > 1e-6) {
-        rightX = -dy * halfSize / length;
-        rightY = dx * halfSize / length;
-      }
-    }
+    const axis = this.projectedIconAxis(map, kind, anchor);
 
     gl.useProgram(graphics.spriteProgram);
     gl.uniform2f(graphics.spriteViewport, this.viewportWidth, this.viewportHeight);
     gl.uniform2f(graphics.spriteCenter, anchor.x, anchor.y);
-    gl.uniform2f(graphics.spriteRight, rightX, rightY);
+    gl.uniform2f(graphics.spriteRight, axis.x * halfSize, axis.y * halfSize);
     gl.uniform1i(graphics.spriteFlip, facesLeft(kind, vehicle.bearing) ? 1 : 0);
     LiveOverlay.blendOverMap(gl);
     gl.bindVertexArray(null);

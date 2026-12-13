@@ -877,7 +877,8 @@ export class MapScene {
       coordinates[1] = drawn.lngLat[1];
       const properties = this.vehicleProperties;
       properties.image = vehicleImageId(drawn.kind, drawn.bearing);
-      properties.bearing = drawn.kind === 'plane' ? drawn.bearing : 0;
+      const axis = this.live.projectedIconAxis(this.mapInstance, drawn.kind);
+      properties.bearing = Math.atan2(axis.y, axis.x) * 180 / Math.PI;
       features.push(this.vehicleFeature);
     }
     this.vehicleSource?.setData(this.vehicleData);
