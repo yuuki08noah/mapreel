@@ -150,17 +150,17 @@ describe('timeline choreography', () => {
     });
   });
 
-  it('slows only close-up moves to 0.85×, preserving manual timing, wide shots and holds', () => {
+  it('slows close-ups progressively down to 0.8×, preserving manual timing, wide shots and holds', () => {
     const film = makeFilm([[0, 0], [0.03, 0], [40, 0], [40.03, 0]]);
     film.settings.pace = 1.5;
     film.legs[2]!.duration = 6;
     film.legs[0]!.zoom = 7.5;
     const wide = buildTimeline(film, viewport);
     const seconds = (segment: Timeline['segments'][number]) => segment.end - segment.start;
-    for (const zoom of [null, 8, 12]) {
+    for (const [zoom, speed] of [[null, 0.8], [8, 0.85], [9, 0.825], [10, 0.8], [16, 0.8]] as const) {
       film.legs[0]!.zoom = zoom;
       const close = buildTimeline(film, viewport);
-      expect(seconds(moveSegment(wide)) / seconds(moveSegment(close))).toBeCloseTo(0.85, 8);
+      expect(seconds(moveSegment(wide)) / seconds(moveSegment(close))).toBeCloseTo(speed, 8);
       expect(seconds(moveSegment(close, 2))).toBeCloseTo(4);
       close.segments.forEach((segment, index) => {
         if (segment.legIndex !== 0) expect(seconds(segment)).toBeCloseTo(seconds(wide.segments[index]!), 8);

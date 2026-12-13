@@ -176,7 +176,7 @@ function distanceZoomOffset(meters: number): number {
   return clamp(0.35 - 0.45 * Math.log10(Math.max(meters / 1000, 1) / 30), -0.6, 0.6);
 }
 
-function fitLeg(path: PreparedPath, viewport: Viewport): ProjectedView {
+function fitLeg(path: Pick<PreparedPath, 'bounds' | 'length'>, viewport: Viewport): ProjectedView {
   const left = mercatorX(path.bounds[0][0]);
   const right = mercatorX(path.bounds[1][0]);
   const top = mercatorY(path.bounds[1][1]);
@@ -460,21 +460,23 @@ function outroCardOpacity(segment: Segment, time: number): number {
 const OUTRO_CAMERA_SHARE = 0.5;
 const CLOSE_UP_ZOOM = 8;
 const CLOSE_UP_SPEED = 0.85;
+const DETAIL_ZOOM = 10;
+const DETAIL_SPEED = 0.8;
 
-function isCloseUp(film: Film, data: TimelineData, index: number): boolean {
+function travelSpeed(film: Film, data: TimelineData, index: number, meters: number): number {
   const leg = film.legs[index]!;
-  if (leg.zoom !== null || leg.drawn || leg.camera === 'follow' || leg.geometry.length <= 2) {
-    return data.camera.legFrames[index]!.zoom >= CLOSE_UP_ZOOM;
+  let zoom = data.camera.legFrames[index]!.zoom;
+  if (leg.zoom === null && !leg.drawn && leg.camera !== 'follow' && leg.geometry.length > 2) {
+    // Keep the original stop-to-stop timing even if a wider route arrives during playback.
+    const [x, y] = film.stops[index]!.lngLat;
+    const to = film.stops[index + 1]!.lngLat;
+    const endX = unwrapLongitude(to[0], x);
+    const bounds: Bounds = [[Math.min(x, endX), Math.min(y, to[1])], [Math.max(x, endX), Math.max(y, to[1])]];
+    zoom = leg.camera === 'overview' ? projectedFit(bounds, data.camera).zoom : fitLeg({ bounds, length: meters }, data.camera).zoom;
   }
-  // Use the original stop-to-stop framing so a route arriving during playback cannot shift later cuts.
-  const from = film.stops[index]!.lngLat;
-  const to = film.stops[index + 1]!.lngLat;
-  const { width, height } = data.camera;
-  const padding = leg.camera === 'overview' ? Math.min(width, height) * OVERVIEW_PADDING : 0;
-  const scale = 512 * 2 ** CLOSE_UP_ZOOM;
-  const fill = leg.camera === 'overview' ? 1 : LEG_FILL;
-  return Math.abs(normalizeLongitude(to[0] - from[0])) / 360 * scale <= width * fill - 2 * padding
-    && Math.abs(mercatorY(to[1]) - mercatorY(from[1])) * scale <= height * fill - 2 * padding;
+  if (zoom < CLOSE_UP_ZOOM) return 1;
+  if (zoom >= DETAIL_ZOOM) return DETAIL_SPEED;
+  return mix(CLOSE_UP_SPEED, DETAIL_SPEED, (zoom - CLOSE_UP_ZOOM) / (DETAIL_ZOOM - CLOSE_UP_ZOOM));
 }
 
 export function buildTimeline(film: Film, viewport: Viewport): Timeline {
@@ -503,7 +505,7 @@ export function buildTimeline(film: Film, viewport: Viewport): Timeline {
       const meters = leg.drawn ? data.paths[index]!.length : distanceMeters(stop.lngLat, film.stops[index + 1]!.lngLat);
       const kilometres = meters / 1000;
       const automaticDuration = 1.4 + 0.75 * Math.log10(1 + kilometres) + 0.008 * Math.sqrt(kilometres);
-      const speed = isCloseUp(film, data, index) ? CLOSE_UP_SPEED : 1;
+      const speed = travelSpeed(film, data, index, meters);
       append('move', automaticDuration / speed, index);
     }
   });

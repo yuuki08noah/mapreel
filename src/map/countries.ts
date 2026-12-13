@@ -38,6 +38,7 @@ export interface CountryAtlas {
   idsForCode(alpha2: string): readonly number[];
   /** Feature id of the country containing the point, or 0 over open sea. */
   idAt(lngLat: LngLat): number;
+  codeAt(lngLat: LngLat): string | undefined;
 }
 
 let atlasPromise: Promise<CountryAtlas> | null = null;
@@ -68,6 +69,7 @@ async function buildAtlas(): Promise<CountryAtlas> {
   const namer = new CountryNamer();
 
   const idsByCode = new Map<string, number[]>();
+  const codeById: string[] = [];
   const bounds = new Float64Array(converted.features.length * 4);
   const labels: CountryLabel[] = [];
   const labelIndexByCode = new Map<string, number>();
@@ -82,6 +84,7 @@ async function buildAtlas(): Promise<CountryAtlas> {
     writeBounds(shape.geometry, bounds, index * 4);
 
     if (!alpha2) return;
+    codeById[featureId] = alpha2;
     const ids = idsByCode.get(alpha2);
     if (ids) ids.push(featureId);
     else idsByCode.set(alpha2, [featureId]);
@@ -114,6 +117,9 @@ async function buildAtlas(): Promise<CountryAtlas> {
     coastline,
     labels: { type: 'FeatureCollection', features: labels },
     idsForCode: (alpha2) => idsByCode.get(alpha2.toUpperCase()) ?? noIds,
+    codeAt(this: CountryAtlas, lngLat) {
+      return codeById[this.idAt(lngLat)];
+    },
     idAt(lngLat) {
       const longitude = ((((lngLat[0] + 180) % 360) + 360) % 360) - 180;
       const latitude = lngLat[1];

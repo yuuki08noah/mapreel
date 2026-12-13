@@ -17,6 +17,7 @@ import type { Language } from '../i18n';
 import type { RasterImage } from './canvas';
 import type * as classicDetail from './classicDetail';
 import { loadCountryAtlas, type CountryAtlas } from './countries';
+import { flagImageId, renderFlagMarker } from './flagMarker';
 import {
   EMPTY_COLLECTION,
   LAYER,
@@ -207,6 +208,7 @@ export class MapScene {
   private stopCountries: (readonly number[])[] | null = null;
   private routeData: FeatureCollection = EMPTY_COLLECTION;
   private stopsData: FeatureCollection = EMPTY_COLLECTION;
+  private needsFlagAtlas = false;
   private photosData: FeatureCollection = EMPTY_COLLECTION;
   private dataRevision = 0;
   private styledRevision = 0;
@@ -560,6 +562,7 @@ export class MapScene {
     this.ready = false;
     this.base = base;
     this.atlas ??= base.atlas;
+    if (this.atlas && this.needsFlagAtlas) this.rebuildStopData();
     this.backdrop.setColors(base.palette);
     map.getContainer().style.backgroundColor = cssColor(base.palette.space);
     const loaded = styleLoaded(map, { timeoutMs: STARTUP_TIMEOUT_MS, paused: tabHidden });
@@ -626,10 +629,18 @@ export class MapScene {
   private rebuildStopData(): void {
     const stopFeatures: Feature<Point>[] = [];
     const photoFeatures: Feature<Point>[] = [];
+    this.needsFlagAtlas = false;
     this.stops.forEach((stop, index) => {
       const geometry: Point = { type: 'Point', coordinates: stop.lngLat };
-      stopFeatures.push({ type: 'Feature', geometry, properties: { index, name: stop.name } });
-      if (stop.photoIds.length > 0) {
+      const hasPhoto = stop.photoIds.length > 0;
+      const properties: { index: number; name: string; hasPhoto: boolean; flag?: string } = { index, name: stop.name, hasPhoto };
+      if (index > 0) {
+        const flag = flagImageId(stop.countryCode) ?? flagImageId(this.atlas?.codeAt(stop.lngLat));
+        if (flag) properties.flag = flag;
+        else if (!this.atlas) this.needsFlagAtlas = true;
+      }
+      stopFeatures.push({ type: 'Feature', geometry, properties });
+      if (hasPhoto) {
         photoFeatures.push({ type: 'Feature', geometry, properties: { index, image: photoImageId(stop.photoIds[0], stop.photoIds.length > 1) } });
       }
     });
@@ -909,9 +920,8 @@ export class MapScene {
 
   // ---- visited countries ----------------------------------------------------------------------
 
-  /** Loads the atlas when the fill needs it and marks the countries of reached stops. */
   private syncCountries(): void {
-    if (!this.ready || !countryFillVisible(this.base, this.settings)) return;
+    if (!this.ready || (!this.needsFlagAtlas && !countryFillVisible(this.base, this.settings))) return;
     const atlas = this.atlas;
     if (!atlas) {
       if (this.stops.length === 0 || this.atlasTask) return;
@@ -919,6 +929,10 @@ export class MapScene {
         .then(
           (loaded) => {
             this.atlas = loaded;
+            if (!this.destroyed && this.needsFlagAtlas) {
+              this.rebuildStopData();
+              this.stopsSource?.setData(this.stopsData);
+            }
           },
           (error: unknown) => console.warn('country shapes are unavailable; visited countries stay unfilled', error),
         )
@@ -982,6 +996,12 @@ export class MapScene {
     if (vehicle) {
       this.addImage(imageId, renderVehicleIcon(vehicle, this.mapInstance.getPixelRatio()));
       return;
+    }
+    if (imageId.startsWith('flag:')) {
+      return renderFlagMarker(imageId, this.mapInstance.getPixelRatio()).then(
+        (image) => { if (!this.destroyed) this.addImage(imageId, image); },
+        (error: unknown) => console.warn(`could not load destination ${imageId}`, error),
+      );
     }
     const photo = parsePhotoImageId(imageId);
     if (!photo || !this.photos || this.failedPhotos.has(photo.photoId)) return;

@@ -40,12 +40,13 @@ export const LAYER = {
   /** Plain stand-in for the custom vehicle layer. */
   vehicleIcon: 'vehicle-icon',
   stopPhotos: 'stop-photos',
+  stopFlags: 'stop-flags',
   stopLabels: 'stop-labels',
   activeStopLabel: 'stop-label-active',
 } as const;
 
 /** Layers a click may hit to select a stop, topmost first. */
-export const STOP_HIT_LAYERS = [LAYER.activeStopLabel, LAYER.stopLabels, LAYER.stopPhotos, LAYER.stopPoints];
+export const STOP_HIT_LAYERS = [LAYER.activeStopLabel, LAYER.stopFlags, LAYER.stopLabels, LAYER.stopPhotos, LAYER.stopPoints];
 
 /** Style-level state the stop layers filter on; changing it re-filters them without touching their data. */
 export const STATE_REACHED_STOPS = 'reachedStops';
@@ -175,6 +176,19 @@ function stopLayers(palette: StylePalette, settings: FilmSettings): LayerSpecifi
       filter: ['all', isReached, ['!', isActive]],
       layout: { ...labelLayout, 'text-size': 13.5 },
       paint: labelPaint,
+    },
+    {
+      id: LAYER.stopFlags,
+      type: 'symbol',
+      source: STOPS_SOURCE,
+      filter: ['all', isReached, ['has', 'flag']],
+      layout: {
+        'icon-image': ['get', 'flag'],
+        'icon-anchor': 'bottom',
+        'icon-offset': ['case', ['get', 'hasPhoto'], ['literal', [46, -10]], ['literal', [0, -10]]],
+        'symbol-sort-key': ['-', 0, ['get', 'index']],
+        'icon-padding': 1,
+      },
     },
     {
       id: LAYER.activeStopLabel,
